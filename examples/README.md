@@ -13,7 +13,7 @@ node examples/host-mount-write/main.js
 
 The host requires Node 24+ and does not need the Wasmer CLI. The SDK includes its runtime packages; creating a sandbox requires no registry access or prepared cache. Local networking cases listen on loopback and generate their HTTPS certificates in their own processes. `run-all.js` runs cases sequentially, reports failures, and exits with a nonzero status if any case fails.
 
-The batch executes all 25 local examples on Linux, macOS and Windows, including local WEBC loading and read-only and writable host mounts. A mount failure fails the batch on every platform. CI also runs Python, persistent package-installation and public HTTPS examples on all three platforms. Windows mount coverage targets local disk directories; see the [mount guide](../docs/sdk-host-mounts.md) for restrictions.
+The batch executes all 25 local examples on Linux, macOS and Windows, including local WEBC loading and read-only and writable host mounts. A mount failure fails the batch on every platform. CI also runs Python, persistent package-installation and public HTTPS examples on all three platforms. Windows mount coverage targets local disk directories; see the [mount guide](../docs/2026-10-15-host-mounts-and-private-runtime-storage.md) for restrictions.
 
 ## Index
 
@@ -85,4 +85,4 @@ npm run demo:install      # Guest installs online into a persistent host mount
 ```
 
 The [public HTTPS entry point](api-authorization/online.js) accepts a custom HTTPS address through `PROXY_SMOKE_URL`.
-The [installation example](package-install/main.js) gives guest pnpm access to the npm registry and installs `is-number@7.0.0` into `.artifacts/package-install/` through `/mounted`. After closing the installer, a new sandbox mounts the saved files read-only and requires `/mounted/node_modules/is-number` with guest networking disabled. The installation remains on the host, and repeated runs reuse the same directory. See the [installation guide](../docs/install-validation.md). This example is excluded from the default batch so regular demos do not depend on the public npm registry.
+The [installation example](package-install/main.js) gives guest pnpm access to the npm registry and installs `is-number@7.0.0` into `.artifacts/package-install/` through `/mounted`. After closing the installer, a new sandbox mounts the saved files read-only and requires `/mounted/node_modules/is-number` with guest networking disabled. The installation remains on the host, and repeated runs reuse the same directory. See the [bundled-runtime and installation guide](../docs/2026-10-16-bundled-runtime-and-extra-packages.md#3-persistent-guest-pnpm-installation-pattern). This example is excluded from the default batch so regular demos do not depend on the public npm registry.

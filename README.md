@@ -41,13 +41,13 @@ npm test
 npm run test:package                  # After building, install the tarball outside the repo and verify JS/TS consumers
 ```
 
-A self-contained runtime WEBC ships inside the npm package. Creation loads it with the official Wasmer engine and never queries a registry or downloads package content. No preparation, postinstall or runtime cache is needed. The `cacheDir` option has been removed; delete it from creation options. Guest networking is controlled separately. See the [bundled-runtime and migration guide](docs/bundled-runtime.md).
+A self-contained runtime WEBC ships inside the npm package. Creation loads it with the official Wasmer engine and never queries a registry or downloads package content. No preparation, postinstall or runtime cache is needed. The `cacheDir` option has been removed; delete it from creation options. Guest networking is controlled separately. See the [bundled-runtime and migration guide](docs/2026-10-16-bundled-runtime-and-extra-packages.md).
 
-The [package-install example](docs/install-validation.md) installs `is-number@7.0.0` into `.artifacts/package-install/` through a writable mount. It closes the installer, then verifies the saved package from a new sandbox with a read-only mount and guest networking disabled. The host installation remains after both sandboxes close.
+The [package-install example](docs/2026-10-16-bundled-runtime-and-extra-packages.md#3-persistent-guest-pnpm-installation-pattern) installs `is-number@7.0.0` into `.artifacts/package-install/` through a writable mount. It closes the installer, then verifies the saved package from a new sandbox with a read-only mount and guest networking disabled. The host installation remains after both sandboxes close.
 
 The build produces JavaScript, declaration files, and a private copy of the Wasmer SDK inside the package. `test:package` uses the current build without rebuilding: it installs into a temporary directory with `--ignore-scripts`, makes the SDK directory read-only, and verifies commands, mounts, and HTTPS secret substitution. Consumer installation requires no postinstall script and does not modify a shared `@wasmer/sdk` dependency. The verified tarball is saved under `.artifacts/npm/`.
 
-GitHub Actions runs validation on Linux, macOS and Windows on pull requests and pushes to `main`, including commands, virtual files, local host directory mounts, package loading and networking. Windows mounts use the Node filesystem adapter without native addons; see the [mount guide](docs/sdk-host-mounts.md) for path restrictions and filesystem boundaries. Pushing a matching `v*` version tag runs validation and publishes the same verified tarball to public npm using trusted publishing and to `npm.sea.com` using GitHub Secrets. See the [publishing guide](docs/publishing.md) for the one-time account setup and release commands.
+GitHub Actions runs validation on Linux, macOS and Windows on pull requests and pushes to `main`, including commands, virtual files, local host directory mounts, package loading and networking. Windows mounts use the Node filesystem adapter without native addons; see the [mount guide](docs/2026-10-15-host-mounts-and-private-runtime-storage.md) for path restrictions and filesystem boundaries. Pushing a matching `v*` version tag runs validation and publishes the same verified tarball to public npm using trusted publishing and to `npm.sea.com` using GitHub Secrets. See the [publishing guide](docs/2026-10-16-ci-and-dual-registry-publishing.md) for the one-time account setup and release commands.
 
 Default Node, Python, Bash and Coreutils commands work without package selection. The bundled runtime contains one provider for each command, using the Bash/Coreutils versions required by EdgeJS. If an extra local package exports the same command as a default or another extra package, an unqualified call throws `COMMAND_AMBIGUOUS`. Explicitly select a default command with:
 
@@ -60,7 +60,7 @@ This selects the initial command only; installed packages remain available to ch
 
 The bundled WASIX Bash has a known parsing limitation with multiline JavaScript inside quoted `node -e` arguments: it can return success without executing that script. Use a guest script file such as `/tmp/script.cjs` and `node /tmp/script.cjs`, or call `exec(['node', '-e', source])` directly.
 
-Host mounts also have documented [platform boundaries and regression gates](docs/sdk-host-mounts.md#platform-regression-gates-and-known-limitations): a command can temporarily list both case aliases for one host file, and guest `fs.chmodSync()` success does not guarantee a host permission change. The platform tests verify host data and subsequent sandbox commands, including native Windows path and file-sharing cases.
+Host mounts also have documented [platform boundaries and regression gates](docs/2026-10-15-host-mounts-and-private-runtime-storage.md#3-windows-path-semantics-and-platform-regression-gates): a command can temporarily list both case aliases for one host file, and guest `fs.chmodSync()` success does not guarantee a host permission change. The platform tests verify host data and subsequent sandbox commands, including native Windows path and file-sharing cases.
 
 ## Creation options
 
@@ -78,7 +78,7 @@ const sandbox = await Sandbox.create({
 - `files` imports strings or `Uint8Array` values at creation time for guest scripts and initial data.
 - `env` explicitly passes environment variables to the guest. Host environment variables are not forwarded automatically.
 - `extraPkgs` accepts only `readonly Uint8Array[]`: nonempty self-contained WEBC v3 or raw WASI bytes, including Node Buffers. All strings (including built-in package names, URLs and paths) are rejected with `INVALID_OPTIONS` before worker startup. Node and Python are always present.
-- `mounts` mounts existing host directories. Relative `hostPath` values resolve against the host's current working directory. Guest changes to writable mounts go directly to disk; read-only mounts reject changes. See the [mount guide](docs/sdk-host-mounts.md).
+- `mounts` mounts existing host directories. Relative `hostPath` values resolve against the host's current working directory. Guest changes to writable mounts go directly to disk; read-only mounts reject changes. See the [mount guide](docs/2026-10-15-host-mounts-and-private-runtime-storage.md).
 - Omitting `network` or setting it to `false` disables guest networking. `network: {}` enables a managed TCP proxy.
 - `startupTimeoutMs` defaults to 180 seconds. `signal` controls creation only; commands have separate timeout and cancellation options.
 
