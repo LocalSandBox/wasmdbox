@@ -1,0 +1,12 @@
+# Engineering Decision Index
+
+Live code and tests define current runtime behavior. These dated documents preserve durable requirements, key decisions, rejected options, and intentional workarounds; read them as decision context rather than implementation specifications.
+
+`Status` describes whether a document's decisions remain current. `Supersedes` names an older dated document only when the newer document changes the same decision.
+
+| Document | Status | Supersedes | Scope |
+| --- | --- | --- | --- |
+| [Runtime Lifecycle and Host Traps](2026-10-17-runtime-lifecycle-and-host-traps.md) | Current | — | Active guest teardown, pending-spawn guard, parent deadlines, Wasmer host-trap & JSPI workaround |
+| [Bundled Runtime, Extra Packages, and Persistent Guest Installs](2026-10-16-bundled-runtime-and-extra-packages.md) | Current | — | Self-contained chunked WEBC runtime, `extraPkgs` WEBC v3 admission, worker `fetch` block, guest `pnpm` installs |
+| [CI Validation and Dual-Registry npm Publishing](2026-10-16-ci-and-dual-registry-publishing.md) | Current | — | Cross-OS CI matrix, outside-repo tarball verification, OIDC npm & `npm.sea.com` publishing |
+| [Host Directory Mounts and Private Runtime Storage](2026-10-15-host-mounts-and-private-runtime-storage.md) | Current | — | Host mount RPC/sync bridge, `/workspace` `storageHost`, `denyWritePaths`, `/.wasmdbox` CA mount, Windows gates |
