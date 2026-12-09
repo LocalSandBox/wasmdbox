@@ -24,12 +24,18 @@
 ## Document and Decision Structure
 
 - Use `## Requirement` and `## Decision` as the standard top-level sections of a dated document (`docs/yyyy-mm-dd-<short-brief>.md`).
-- Write each `## Decision` entry in English with these nested fields (omit artificial outer category filler):
-  - **Context (Before)**: what the system did or lacked when the decision was made.
-  - **Motivation**: who raised it (`<actor>` — known human handle or exact agent/model name) and why, with a `"<100% faithful English quote>"` (verbatim if English, or closely translated from the exact source words) whenever source text is available.
-  - **Expected Behavior (After)**: the target behavior or contract, including why an alternative was rejected when relevant.
-  - **Example**: concrete positive vs. negative case showing what is enabled vs. what is prevented.
-  - **Recorded Because**: one or more of `Interface Change`, `Flying Wire`, `Hardcode`, or `Implicit Condition` (plus `[Workaround]` when temporary), and why code alone is non-obvious.
+- **One atomic decision per entry**: Give each independent decision its own `### <Concise decision title> [<Trigger Tags>]` subsection under `## Decision`. Include at least one trigger tag from `Interface Change`, `Flying Wire`, `Hardcode`, or `Implicit Condition` (plus `Workaround` when temporary). Never bundle multiple unrelated decisions into one dense paragraph.
+- Write each `###` decision entry in English with these 5 structured fields (omit artificial outer category filler):
+  - **Problem**: The concrete dilemma, failure mode, or constraint conflict under the prior state—why the most obvious naive change does not work (do not dump a line-by-line summary of old code).
+  - **Decision**: The exact behavior, boundary, or contract chosen, explicitly naming the most intuitive rejected alternative(s) (`Chose X; rejected Y`).
+  - **Why in One Line**: Start with a decision-basis tag—`[Hard Constraint]` (protocol/platform/security limit), `[Trade-off]` (best net payoff or lowest complexity), `[Owner Call]` (explicit product/human call), or `[Workaround]` (temporary mitigation, including its removal condition)—followed by provenance (`<actor>` — known human handle or exact agent/model name), a single-sentence rationale, and a `"<100% faithful English quote>"` (verbatim if English, or closely translated from the exact source words) whenever source text is available.
+  - **Expected Payoff & Cost**:
+    - *Benefit*: Concrete systemic gains expected from this choice (reliability, simplicity, regression prevention, UX, or extensibility).
+    - *Cost / Non-goal*: Known trade-offs, operational costs, or boundaries intentionally left unsolved, plus why code alone makes the decision non-obvious.
+  - **Example (Timeline Scenario)**: A detailed, low-cognitive-load chronological walkthrough (`Step 1 -> 2 -> 3`, `T0 -> T1 -> T2`, or `Day 1 -> Day 8`) written so a reader can follow it linearly like a story—never a compressed one-sentence abstraction.
+    - Use concrete entities (real URLs, button labels, filenames, payload fields, HTTP statuses, or elapsed times) rather than placeholders.
+    - For lifecycle, state-machine, or architecture decisions, prefer a **same-timeline divergence**: share the setup steps, then branch at the critical moment into **Without this decision (Old / Rejected)** vs. **With this decision (Chosen)**.
+    - For security, routing, or validation rules, write **two short chronological scenarios**: a **Normal flow** (payoff realized) and an **Attack / Edge-case flow** (failure or abuse prevented step by step).
 - Never use raw non-English text, passive summaries (e.g., `"agreed with engineering"`), or post-hoc invented rationale.
 
 ## Provenance

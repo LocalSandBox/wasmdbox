@@ -17,7 +17,7 @@ Before changing files, you must read every guide whose row matches the task.
 
 | Must read when working on | Guide |
 | --- | --- |
-| Any substantive change (pre-task domain context & mandatory post-task decision check), dated decisions, provenance, or supersession | [Documentation governance](docs/agent-guides/documentation-governance.md) |
+| Any substantive change (pre-task domain context & mandatory post-task 5-part decision check: Problem, Decision, Why in One Line, Payoff & Cost, Timeline Example), dated decisions, provenance, or supersession | [Documentation governance](docs/agent-guides/documentation-governance.md) |
 | Runtime assets, Wasmer SDK build-time patching, offline startup, WEBC v3 admission, or dependency bumps | [Runtime and patching](docs/agent-guides/runtime-and-patching.md) |
 | Public errors, deadlines, secret/CA isolation, host mounts, filesystem RPCs, or fail-closed networking | [API, mounts, and security](docs/agent-guides/api-mounts-and-security.md) |
 | Build/test commands, JSPI/ablation suites, examples, packaging, or fixed-path files | [Verification and packaging](docs/agent-guides/verification-and-packaging.md) |
