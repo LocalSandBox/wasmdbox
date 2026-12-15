@@ -37,7 +37,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: ci-erofs-images
-          path: .artifacts/ci-images/*
+          path: .artifacts/ci-images/*.erofs
           if-no-files-found: error
           retention-days: 1
 
