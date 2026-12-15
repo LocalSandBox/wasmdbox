@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+# Independent relocatable Python 3.13 (python-build-standalone) + uv EROFS pack.
+# Zero dependency on system /usr/lib/python3.13; works cleanly at /opt/packs/python313-uv or merged.
+
+FROM --platform=linux/arm64 debian:trixie-slim AS builder
+ENV DEBIAN_FRONTEND=noninteractive
+ARG UV_VERSION=0.7.12
+ARG PYTHON_VERSION=3.13
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl erofs-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /pack/bin /pack/python \
+    && curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-aarch64-unknown-linux-gnu.tar.gz" \
+       | tar -xzf - --strip-components=1 -C /pack/bin \
+    && chmod 0755 /pack/bin/uv /pack/bin/uvx \
+    && UV_PYTHON_INSTALL_DIR=/pack/python /pack/bin/uv python install "${PYTHON_VERSION}" \
+    && PY_DIR="$(find /pack/python -maxdepth 1 -mindepth 1 -type d -name 'cpython-*' | head -n 1)" \
+    && test -n "$PY_DIR" \
+    && mv "$PY_DIR" /pack/python/current \
+    && rm -rf /pack/python/.temp \
+    && rm -f /pack/python/current/lib/python3.*/EXTERNALLY-MANAGED \
+    && /pack/python/current/bin/python3 -m ensurepip --default-pip \
+    && find /pack/python/current -type d -name '__pycache__' -exec rm -rf {} + \
+    && rm -rf /pack/python/current/lib/python3.*/test \
+       /pack/python/current/lib/python3.*/idlelib \
+       /pack/python/current/lib/python3.*/tkinter \
+       /pack/python/current/lib/python3.*/turtledemo \
+       /pack/python/current/share /root/.cache
+
+# Relocatable wrappers so symlinks from /opt/packs/bin/python3 -> /opt/packs/python313-uv/bin/python3 work everywhere
+RUN printf '#!/bin/sh\nPACK_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"\nexec "$PACK_DIR/python/current/bin/python3" "$@"\n' > /pack/bin/python3 \
+    && printf '#!/bin/sh\nPACK_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"\nexec "$PACK_DIR/python/current/bin/python3" "$@"\n' > /pack/bin/python \
+    && printf '#!/bin/sh\nPACK_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"\nexec "$PACK_DIR/python/current/bin/python3" -m pip "$@"\n' > /pack/bin/pip3 \
+    && printf '#!/bin/sh\nPACK_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"\nexec "$PACK_DIR/python/current/bin/python3" -m pip "$@"\n' > /pack/bin/pip \
+    && chmod 0755 /pack/bin/python3 /pack/bin/python /pack/bin/pip3 /pack/bin/pip
+
+RUN PY_VER="$(/pack/python/current/bin/python3 -c 'import sys; print(".".join(map(str, sys.version_info[:3])))')" \
+    && printf '{"schemaVersion":1,"name":"python313-uv","version":"%s+uv%s","commands":["python","python3","pip","pip3","uv","uvx"]}\n' "$PY_VER" "${UV_VERSION}" > /pack/pack.json \
+    && mkdir -p /out \
+    && mkfs.erofs -L pack:py313uv -zlz4hc -T 0 --all-root /out/pack-python313-uv.erofs /pack

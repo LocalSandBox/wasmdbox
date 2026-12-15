@@ -1,8 +1,8 @@
 {
   "name": "wasmdbox",
-  "version": "0.4.1",
+  "version": "2.0.0",
   "license": "MIT",
-  "description": "Managed Wasmer sandboxes for Node.js with explicit files, host mounts, and scoped network secrets",
+  "description": "Managed resident Linux virtual machines powered by unkernel for Node.js with guarded host mounts, cgroup/namespace isolation, and scoped L4/MITM network secrets",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/LocalSandBox/wasmdbox.git"
@@ -26,39 +26,32 @@
   },
   "files": [
     "dist",
+    "assets/distro-manifest.json",
+    "assets/distro/kwdata-32g.kwsparse.gz",
+    "assets/NOTICE.md",
     "docs",
-    "examples",
     "README.md"
   ],
   "engines": {
-    "node": ">=24"
+    "node": ">=24.20"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
     "prepack": "npm run build",
-    "demo": "node examples/run-all.js",
-    "demo:cases": "node examples/run-all.js",
-    "demo:install": "node examples/package-install/main.js",
+    "distro:build": "node scripts/build-distro.mjs",
+    "images:build": "node scripts/build-images.mjs",
+    "images:merge": "node scripts/merge-erofs.mjs",
     "typecheck": "tsc --noEmit",
-    "test:mount": "node --test --test-concurrency=1 tests/host-filesystem.test.mjs tests/windows-host-filesystem.test.mjs tests/host-mount.test.mjs tests/workspace-mount.test.mjs",
-    "test:proxy": "node --test tests/proxy.test.mjs tests/proxy-sdk.test.mjs",
-    "test:proxy:online": "node examples/api-authorization/online.js",
-    "test:ablation": "node scripts/ablation.mjs",
-    "test:package": "node scripts/verify-package.mjs",
     "test": "npm run build && node --test --test-concurrency=1 tests/*.test.mjs",
-    "runtime:verify": "node scripts/runtime-assets.mjs verify",
-    "runtime:update": "node scripts/runtime-assets.mjs update",
-    "test:packages": "node --test --test-concurrency=1 tests/webc.test.mjs tests/runtime-resource.test.mjs tests/bundled-packages.test.mjs tests/local-package.test.mjs tests/default-package.test.mjs",
-    "runtime:bundle": "node scripts/bundle-runtime.mjs"
+    "test:package": "node scripts/verify-package.mjs"
   },
   "dependencies": {
-    "cbor": "10.0.11",
-    "selfsigned": "5.5.0"
+    "@peculiar/x509": "1.14.3",
+    "unkernel": "0.3.0-261211-8c60aa6"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "@wasmer/sdk": "0.19.1",
-    "semver": "7.7.3",
+    "selfsigned": "5.5.0",
     "typescript": "^5.9.0"
   }
 }

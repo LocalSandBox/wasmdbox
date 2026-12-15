@@ -1,0 +1,100 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SeaWork Debian PID 1 for unkernel (adapted from pithings/unkernel kw-init).
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+if [ $$ != 1 ]; then
+	echo "kw-init: not PID 1" >&2
+	exit 1
+fi
+
+/usr/lib/kw/rc
+
+# Ensure cgroup2 hierarchy and wasmdbox subtree are ready.
+mkdir -p /sys/fs/cgroup
+mountpoint -q /sys/fs/cgroup 2>/dev/null || mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || true
+mkdir -p /sys/fs/cgroup/wasmdbox
+echo "+memory +pids" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true
+echo "+memory +pids" > /sys/fs/cgroup/wasmdbox/cgroup.subtree_control 2>/dev/null || true
+
+# Bind persistent /home/user onto /data/home/user (outside overlayfs upper so kw-overlay discard keeps user files).
+if mountpoint -q /data 2>/dev/null; then
+	mkdir -p /data/home/user /home/user
+	if [ ! -f /data/home/user/.seawork-home-initialized ]; then
+		cp -rn /etc/skel/. /data/home/user/ 2>/dev/null || true
+		touch /data/home/user/.seawork-home-initialized
+		chown -R 1000:1000 /data/home/user 2>/dev/null || true
+	fi
+	mount --bind /data/home/user /home/user 2>/dev/null || true
+fi
+
+# Initialize tmpfs CA bundle from immutable system roots (host may mount /run/wasmdbox/ca read-only on top).
+mkdir -p /run/wasmdbox/ca /run/wasmdbox/jobs /run/wasmdbox/roots /run/wasmdbox/pack-src /mnt/seawork /opt/seawork /opt/packs/bin
+if [ -r /etc/ssl/certs/system-ca-certificates.crt ] && [ ! -e /run/wasmdbox/ca/ca-bundle.crt ]; then
+	cp /etc/ssl/certs/system-ca-certificates.crt /run/wasmdbox/ca/ca-bundle.crt 2>/dev/null || true
+fi
+
+# Auto-mount attached read-only EROFS tool disks:
+# - label "seaworktools" -> /opt/seawork (legacy combined tools disk)
+# - label "pack:<name>"  -> /opt/packs/<name> and symlink bin/* into /opt/packs/bin
+for dev in /dev/wd[a-p]; do
+	[ -b "$dev" ] || continue
+	lbl="$(blkid -s LABEL -o value "$dev" 2>/dev/null || true)"
+	case "$lbl" in
+		seaworktools)
+			mount -o ro "$dev" /opt/seawork 2>/dev/null || true
+			;;
+		pack:*)
+			pack_name="${lbl#pack:}"
+			case "$pack_name" in
+				""|*/*|*..*) continue ;;
+			esac
+			mkdir -p "/opt/packs/$pack_name"
+			if mount -o ro "$dev" "/opt/packs/$pack_name" 2>/dev/null; then
+				if [ -d "/opt/packs/$pack_name/bin" ]; then
+					for bin_entry in "/opt/packs/$pack_name/bin"/*; do
+						[ -e "$bin_entry" ] || continue
+						ln -sf "$bin_entry" "/opt/packs/bin/$(basename "$bin_entry")" 2>/dev/null || true
+					done
+				fi
+				if [ -x "/opt/packs/$pack_name/bin/node" ] && [ ! -e /usr/local/bin/node ]; then
+					ln -sf "/opt/packs/bin/node" /usr/local/bin/node 2>/dev/null || true
+				fi
+			fi
+			;;
+	esac
+done
+
+/usr/lib/kw/net background
+
+action=
+trap 'action=poweroff' USR1
+trap 'action=reboot' USR2
+: > /run/kw-init
+export HOME=/root
+cd /root
+
+declare -A role started
+console() { setsid -c /usr/bin/kwbox tty login <>/dev/hvc0 >&0 2>&0 & role[$!]=console; started[$!]=$SECONDS; }
+kwtty() { { /usr/lib/kw/net wait 2>/dev/null; exec /usr/bin/kwbox tty serve; } </dev/null & role[$!]=kwtty; started[$!]=$SECONDS; }
+console
+kwtty
+
+while [ -z "$action" ]; do
+	pid=
+	wait -n -p pid || true
+	[ -n "$pid" ] && [ -n "${role[$pid]-}" ] || continue
+	r=${role[$pid]}
+	[ $((SECONDS - started[$pid])) -ge 1 ] || sleep 1
+	unset "role[$pid]" "started[$pid]"
+	[ -n "$action" ] || $r
+done
+
+trap '' USR1 USR2
+exec 3>&2 2>/dev/null
+kill -TERM -1
+sleep 0.2
+kill -KILL -1
+wait
+umount -l /home/user 2>/dev/null || true
+/usr/lib/kw/shutdown 2>&3
+exec /run/kw-lower/bin/busybox "$action" -f 2>&3

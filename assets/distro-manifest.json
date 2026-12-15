@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "abiVersion": "debian13-base-abi1",
+  "distro": {
+    "name": "seaworkdebian",
+    "file": "distro/base-debian.erofs",
+    "size": 65138688,
+    "sha256": "3e2ce95687891716b74f76df125301cee7a6c73a13df241c3be04d18625a2edd"
+  },
+  "dataDiskTemplate": {
+    "file": "distro/kwdata-32g.kwsparse.gz",
+    "virtualSizeBytes": 34359738368,
+    "compressedSize": 59947,
+    "sha256": "90941610e68b129d58370f19ddc78607b92ef050ae4f70dd0cc8585701eb93c5"
+  }
+}

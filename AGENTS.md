@@ -1,25 +1,25 @@
 # wasmdbox Agent Guide
 
-`wasmdbox` is an ESM TypeScript library providing managed offline Wasmer sandboxes for Node.js with explicit files, host mounts, and scoped network secrets.
+`wasmdbox` v2 is an ESM TypeScript library providing managed offline resident Linux VMs powered by `pithings/unkernel` for Node.js 24+ with per-execution namespace/cgroup/seccomp isolation, guarded 9p host mounts, and scoped L4/MITM network secrets.
 
 ## Toolchain
 
-- Keep `wasmdbox` strictly ESM TypeScript on **Node.js 24+** (`.nvmrc` pins `24.15.0`; avoid `24.14.1` `exnref` WASM bugs).
-- Always run `npm run build` before tests or examples that consume `dist/`.
+- Keep `wasmdbox` strictly ESM TypeScript on **Node.js 24.20+** (`.nvmrc` pins `24.24.0`).
+- Always run `npm run build` before tests that consume `dist/`.
+- Guest binary (`guest/wasmdbox-enter.c`), slim Debian 13 arm64 base image (`assets/distro/base-debian.erofs`), 32 GiB `KWSPARS1` template (`assets/distro/kwdata-32g.kwsparse.gz`), and independent runtime packs (`pack-node24.erofs`, `pack-python313-uv.erofs`, `pack-git.erofs`) are built via `npm run images:build -- all` (Docker arm64) and excluded from Git / npm tarballs (published via GitHub Releases in `.github/workflows/build-images.yml`).
 
 ## Verification
 
-- Run `npm run runtime:verify`, `npm run typecheck`, and targeted `node --test --test-concurrency=1` suites on every change; read [Verification and packaging](docs/agent-guides/verification-and-packaging.md) for JSPI/ablation/release checks.
+- Run `npm run typecheck`, `npm test` (`tests/unit.test.mjs` + `tests/machine.test.mjs`), and `npm run test:package` (`scripts/verify-package.mjs` outside-repo offline tarball verification) on every substantive change.
 
 ## Progressive-Disclosure Guides
 
-Before changing files, you must read every guide whose row matches the task.
+Before changing files, read every guide whose row matches the task:
 
 | Must read when working on | Guide |
 | --- | --- |
-| Any substantive change (pre-task domain context & mandatory post-task 5-part decision check: Problem, Decision, Why in One Line, Payoff & Cost, Timeline Example), dated decisions, provenance, or supersession | [Documentation governance](docs/agent-guides/documentation-governance.md) |
-| Runtime assets, Wasmer SDK build-time patching, offline startup, WEBC v3 admission, or dependency bumps | [Runtime and patching](docs/agent-guides/runtime-and-patching.md) |
-| Public errors, deadlines, secret/CA isolation, host mounts, filesystem RPCs, or fail-closed networking | [API, mounts, and security](docs/agent-guides/api-mounts-and-security.md) |
-| Build/test commands, JSPI/ablation suites, examples, packaging, or fixed-path files | [Verification and packaging](docs/agent-guides/verification-and-packaging.md) |
+| Any substantive change (pre-task domain context & mandatory post-task 5-part decision check) | [Documentation governance](docs/agent-guides/documentation-governance.md) |
+| Public errors, deadlines, secret/CA isolation, host mounts, or fail-closed networking | [API, mounts, and security](docs/agent-guides/api-mounts-and-security.md) |
+| Build/test commands or packaging verification | [Verification and packaging](docs/agent-guides/verification-and-packaging.md) |
 
-Before changing an existing domain or integration, check the [dated decision index](docs/index.md) (newest first) and read relevant dated docs alongside live code.
+Before changing an existing domain, check the [dated decision index](docs/index.md) (newest first) and read [Unkernel Resident LinuxMachine Runtime (wasmdbox v2)](docs/2026-12-16-unkernel-resident-machine.md) alongside live code.

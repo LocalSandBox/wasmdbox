@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1
+# Independent relocatable Node.js 24 LTS + pnpm 10 EROFS pack (stripped of 65 MiB C++ headers & docs).
+# Mount point: /opt/packs/node24 (or any path; symlinks in /opt/packs/bin resolve via relative layout).
+
+FROM --platform=linux/arm64 debian:trixie-slim AS builder
+ENV DEBIAN_FRONTEND=noninteractive
+ARG NODE_VERSION=24.24.0
+ARG PNPM_VERSION=10
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl xz-utils erofs-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /pack \
+    && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-arm64.tar.xz" \
+       | tar -xJf - --strip-components=1 -C /pack \
+    && PATH="/pack/bin:$PATH" /pack/bin/npm install -g "pnpm@${PNPM_VERSION}" --prefix /pack --no-audit --no-fund \
+    && rm -rf /pack/include /pack/share /pack/CHANGELOG.md /pack/README.md /pack/LICENSE \
+       /pack/lib/node_modules/corepack /pack/bin/corepack /root/.npm /root/.cache
+
+RUN printf '{"schemaVersion":1,"name":"node24","version":"%s","commands":["node","npm","npx","pnpm"]}\n' "${NODE_VERSION}" > /pack/pack.json \
+    && mkdir -p /out \
+    && mkfs.erofs -L pack:node24 -zlz4hc -T 0 --all-root /out/pack-node24.erofs /pack

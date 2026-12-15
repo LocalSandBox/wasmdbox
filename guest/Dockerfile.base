@@ -1,0 +1,70 @@
+# syntax=docker/dockerfile:1
+# Slim Debian 13 (arm64) base EROFS image (~40-50 MB) + 32 GiB sparse kwdata template (~60 KB).
+# Heavy runtimes (node24, python313-uv, git) and CLIs are built as independent relocatable EROFS packs.
+
+FROM --platform=linux/arm64 debian:trixie-slim AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY wasmdbox-enter.c /tmp/wasmdbox-enter.c
+RUN gcc -static -O2 -Wall -Werror -o /tmp/wasmdbox-enter /tmp/wasmdbox-enter.c && strip /tmp/wasmdbox-enter
+
+FROM --platform=linux/arm64 debian:trixie-slim AS rootfs
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash coreutils findutils grep sed gawk tar gzip xz-utils unzip zip \
+    curl jq ripgrep fd-find sqlite3 ca-certificates procps iproute2 \
+    util-linux less libatomic1 libstdc++6 libexpat1 libcurl4t64 zlib1g \
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* \
+    && rm -f /usr/sbin/policy-rc.d
+
+# Link fd -> fdfind for ergonomics
+RUN [ -x /usr/bin/fdfind ] && ln -sf /usr/bin/fdfind /usr/local/bin/fd || true
+
+# Unkernel apt defaults and login-shell PATH preserving /opt/seawork/bin & /opt/packs/bin
+RUN printf 'APT::Install-Recommends "false";\nAcquire::PDiffs "false";\nDpkg::Use-Pty "false";\n' \
+    > /etc/apt/apt.conf.d/90kw \
+    && printf 'if [ "$(id -u)" -eq 0 ]; then\n  export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\nelse\n  export PATH="/opt/seawork/bin:/opt/packs/bin:${HOME:-/home/user}/.local/bin:/usr/local/bin:/usr/bin:/bin"\nfi\n' \
+    > /etc/profile.d/seawork-path.sh \
+    && chmod 0644 /etc/profile.d/seawork-path.sh
+
+# Create unprivileged user (uid 1000, NO passwordless sudo)
+RUN groupadd -g 1000 user \
+    && useradd -m -u 1000 -g 1000 -s /bin/bash user \
+    && mkdir -p /home/user/.local/bin /home/user/.cache /home/user/.config \
+    && chown -R 1000:1000 /home/user
+
+# Save immutable system CA roots and point ca-certificates.crt -> tmpfs /run/wasmdbox/ca/ca-bundle.crt
+RUN cp /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/system-ca-certificates.crt \
+    && ln -sf /run/wasmdbox/ca/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt
+
+# Install kw-init, poweroff, wasmdbox-enter, distro identity markers
+COPY --from=builder /tmp/wasmdbox-enter /usr/libexec/wasmdbox-enter
+COPY kw-init /usr/local/sbin/kw-init
+COPY poweroff /usr/local/sbin/poweroff
+RUN chmod 0700 /usr/libexec/wasmdbox-enter \
+    && chmod 0755 /usr/local/sbin/kw-init /usr/local/sbin/poweroff \
+    && ln -sf /usr/local/sbin/kw-init /sbin/init \
+    && mkdir -p /mnt/seawork /opt/seawork /opt/packs/bin /run/wasmdbox/ca /run/wasmdbox/jobs /run/wasmdbox/roots /run/wasmdbox/pack-src \
+    && printf 'seaworkdebian\n' > /usr/lib/kw-distro \
+    && printf 'seawork-debian-13-base-abi1\n' > /usr/lib/kw-image
+
+FROM --platform=linux/arm64 debian:trixie-slim AS packager
+RUN apt-get update && apt-get install -y --no-install-recommends erofs-utils e2fsprogs python3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=rootfs / /rootfs
+COPY pack-kwsparse.py /usr/local/bin/pack-kwsparse.py
+RUN rm -rf /rootfs/.dockerenv /rootfs/dev/* /rootfs/proc/* /rootfs/sys/* /rootfs/tmp/* /rootfs/run/* \
+    && printf '127.0.0.1\tlocalhost\n' > /rootfs/etc/hosts \
+    && mkdir -p /rootfs/mnt/seawork /rootfs/opt/seawork /rootfs/opt/packs/bin /rootfs/run/wasmdbox/ca /rootfs/run/wasmdbox/pack-src /out \
+    && mkfs.erofs -L kwroot -zlz4hc -T 0 /out/base-debian.erofs /rootfs \
+    && truncate -s 32G /out/kwdata-32g.ext4 \
+    && mke2fs -t ext4 -L kwdata -F -q -m 0 -E lazy_itable_init=1,lazy_journal_init=1 -O ^metadata_csum_seed /out/kwdata-32g.ext4 \
+    && python3 /usr/local/bin/pack-kwsparse.py /out/kwdata-32g.ext4 /out/kwdata-32g.kwsparse.gz \
+    && rm -f /out/kwdata-32g.ext4

@@ -1,0 +1,8 @@
+#!/bin/sh
+trap 'exit 0' TERM
+if [ "$(id -u)" != 0 ]; then
+	echo "poweroff requires root" >&2
+	exit 1
+fi
+kill -USR1 1
+sleep 10

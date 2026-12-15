@@ -1,0 +1,528 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import https from 'node:https';
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+import selfsigned from 'selfsigned';
+import { LinuxMachine, MachineError } from '../dist/index.js';
+
+const ROOT_DIR = fileURLToPath(new URL('../', import.meta.url));
+const BASE_DISTRO_PATH = join(ROOT_DIR, 'assets/distro/base-debian.erofs');
+const LEGACY_DISTRO_PATH = join(ROOT_DIR, 'assets/distro/seawork-debian.erofs');
+const USE_SPLIT_IMAGES = fs.existsSync(BASE_DISTRO_PATH);
+const DISTRO_PATH = USE_SPLIT_IMAGES ? BASE_DISTRO_PATH : LEGACY_DISTRO_PATH;
+const SPLIT_PACKS = USE_SPLIT_IMAGES
+  ? [
+      { name: 'node24', path: join(ROOT_DIR, 'assets/distro/pack-node24.erofs') },
+      { name: 'python313-uv', path: join(ROOT_DIR, 'assets/distro/pack-python313-uv.erofs') },
+      { name: 'git', path: join(ROOT_DIR, 'assets/distro/pack-git.erofs') },
+    ].filter(p => fs.existsSync(p.path))
+  : [];
+
+async function startTestHttpsServer() {
+  const cert = await selfsigned.generate(
+    [{ name: 'commonName', value: 'api.local.test' }],
+    {
+      keySize: 2048,
+      algorithm: 'sha256',
+      extensions: [
+        { name: 'subjectAltName', altNames: [{ type: 2, value: 'api.local.test' }, { type: 7, ip: '127.0.0.1' }] },
+      ],
+    },
+  );
+  const received = [];
+  const server = https.createServer({ key: cert.private, cert: cert.cert }, (req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      received.push({
+        method: req.method,
+        url: req.url,
+        headers: { ...req.headers },
+        body,
+      });
+      res.writeHead(200, { 'content-type': 'application/json', connection: 'keep-alive' });
+      res.end(JSON.stringify({
+        ok: true,
+        auth: req.headers.authorization ?? null,
+        custom: req.headers['x-api-key'] ?? null,
+        body,
+      }));
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  return {
+    port: addr.port,
+    caPem: cert.cert,
+    received,
+    close: () => new Promise(resolve => server.close(resolve)),
+  };
+}
+
+test('LinuxMachine Phase 1 end-to-end verification suite', { timeout: 240_000 }, async (t) => {
+  assert.ok(fs.existsSync(DISTRO_PATH), `Missing distro EROFS at ${DISTRO_PATH}`);
+
+  const tempRoot = mkdtempSync(join(tmpdir(), 'wasmdbox-e2e-'));
+  const dataDiskPath = join(tempRoot, 'kwdata.img');
+  const wsA = join(tempRoot, 'chat-a');
+  const wsB = join(tempRoot, 'chat-b');
+  const extraRo = join(tempRoot, 'ro-docs');
+  mkdirSync(join(wsA, '.seawork'), { recursive: true });
+  mkdirSync(wsB, { recursive: true });
+  mkdirSync(extraRo, { recursive: true });
+  writeFileSync(join(wsA, 'hello.txt'), 'version-1');
+  writeFileSync(join(wsA, '.seawork/protected.txt'), 'immutable');
+  writeFileSync(join(wsB, 'secret-b.txt'), 'only-chat-b');
+  writeFileSync(join(extraRo, 'readme.md'), 'read-only-doc');
+
+  const httpsTarget = await startTestHttpsServer();
+
+  const bash = (script, opts = {}) => machine.exec(['bash', '-lc', script], opts);
+
+  let machine;
+  try {
+    // 1. Cold boot + benchmark + disk lock exclusivity
+    const bootStart = performance.now();
+    machine = await LinuxMachine.boot({
+      image: { distroPath: DISTRO_PATH },
+      dataDisk: { path: dataDiskPath },
+      packs: SPLIT_PACKS,
+      network: {
+        allow: ['api.local.test'],
+        dns: { 'api.local.test': ['127.0.0.1'] },
+        caCerts: [httpsTarget.caPem],
+      },
+    });
+    const bootMs = Math.round(performance.now() - bootStart);
+    const stats = machine.stats();
+    console.log(`[BENCH] cold boot: ${bootMs} ms, cpus=${stats.cpus}, memoryMiB=${stats.memoryMiB}, rssMiB=${Math.round(stats.hostRssBytes / 1024 / 1024)}`);
+
+    await t.test('exclusive disk lock rejects second concurrent LinuxMachine on same kwdata.img', async () => {
+      await assert.rejects(
+        () => LinuxMachine.boot({
+          image: { distroPath: DISTRO_PATH },
+          dataDisk: { path: dataDiskPath },
+        }),
+        (err) => err instanceof MachineError && err.code === 'DISK_LOCKED',
+      );
+    });
+
+    await t.test('real Debian 13 toolchain: node 24, python3, uv, git, jq, rg, zram & HOME=/home/user', async () => {
+      const t0 = performance.now();
+      const res = await bash(
+        'node -v && python3 --version && uv --version && git --version && jq --version && rg --version && echo "HOME=$HOME" && id && ls -d /dev/zram0',
+        { roots: { '/workspace': { hostPath: wsA } } },
+      );
+      const execMs = Math.round(performance.now() - t0);
+      assert.equal(res.exitCode, 0, res.stderr);
+      assert.match(res.stdout, /v24\./);
+      assert.match(res.stdout, /Python 3\.13/);
+      assert.match(res.stdout, /HOME=\/home\/user/);
+      assert.match(res.stdout, /uid=1000/);
+      assert.match(res.stdout, /\/dev\/zram0/);
+      console.log(`[BENCH] toolchain check exec: ${execMs} ms`);
+
+      const e0 = performance.now();
+      const fast = await bash('echo ping', { roots: { '/workspace': { hostPath: wsA } } });
+      assert.equal(fast.exitCode, 0);
+      assert.equal(fast.stdout.trim(), 'ping');
+      console.log(`[BENCH] trivial echo exec: ${Math.round(performance.now() - e0)} ms`);
+    });
+
+    await t.test('FS-01/02/03: host atomic rename + bumpRootGeneration immediate visibility & denyWritePaths', async () => {
+      const r1 = await bash('cat /workspace/hello.txt', {
+        roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.seawork'] } },
+      });
+      assert.equal(r1.stdout, 'version-1');
+
+      // Atomic host rename (simulating host edit_file within <1s metatimeout window)
+      const tmpFile = join(wsA, 'hello.txt.tmp');
+      writeFileSync(tmpFile, 'version-2-atomic');
+      renameSync(tmpFile, join(wsA, 'hello.txt'));
+      machine.bumpRootGeneration(wsA);
+
+      const r2 = await bash('cat /workspace/hello.txt', {
+        roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.seawork'] } },
+      });
+      assert.equal(r2.stdout, 'version-2-atomic', 'Fresh 9p superblock must immediately reflect host atomic rename');
+
+      // denyWritePaths blocks writes/renames/truncates under .seawork
+      const r3 = await bash(
+        'echo hacked > /workspace/.seawork/protected.txt 2>&1; echo "RC=$?"',
+        { roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.seawork'] } } },
+      );
+      assert.match(r3.stdout, /RC=[1-9]/);
+      assert.equal(readFileSync(join(wsA, '.seawork/protected.txt'), 'utf8'), 'immutable');
+
+      // Guest write to /workspace persists to host
+      const r4 = await bash('printf "from-guest" > /workspace/guest-out.txt', {
+        roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.seawork'] } },
+      });
+      assert.equal(r4.exitCode, 0, r4.stderr);
+      assert.equal(readFileSync(join(wsA, 'guest-out.txt'), 'utf8'), 'from-guest');
+    });
+
+    await t.test('NS-01/02: per-run mount namespace isolation, RO mounts, and hidden /mnt/seawork', async () => {
+      const res = await bash([
+        'cat /docs/readme.md',
+        'echo ""',
+        'touch /docs/fail.txt 2>/dev/null && echo "RO_BROKEN" || echo "RO_OK"',
+        'ls /mnt/seawork 2>/dev/null && echo "MNT_LEAK" || echo "MNT_HIDDEN"',
+        'ls /tmp-files 2>/dev/null && echo "OPT_LEAK" || echo "OPT_ABSENT"',
+      ].join('\n'), {
+        roots: {
+          '/workspace': { hostPath: wsA },
+          '/docs': { hostPath: extraRo, readOnly: true },
+        },
+      });
+      assert.equal(res.exitCode, 0, res.stderr);
+      assert.match(res.stdout, /read-only-doc/);
+      assert.match(res.stdout, /RO_OK/);
+      assert.match(res.stdout, /MNT_HIDDEN/);
+      assert.match(res.stdout, /OPT_ABSENT/);
+
+      // Concurrent commands from Chat A and Chat B see strictly their own /workspace
+      const [resA, resB] = await Promise.all([
+        bash('sleep 0.2 && ls /workspace', { roots: { '/workspace': { hostPath: wsA } } }),
+        bash('sleep 0.2 && ls /workspace', { roots: { '/workspace': { hostPath: wsB } } }),
+      ]);
+      assert.match(resA.stdout, /hello\.txt/);
+      assert.doesNotMatch(resA.stdout, /secret-b\.txt/);
+      assert.match(resB.stdout, /secret-b\.txt/);
+      assert.doesNotMatch(resB.stdout, /hello\.txt/);
+    });
+
+    await t.test('PROC-01: double-fork daemon and stdout-holding background child killed by cgroup.kill before exec resolves', async () => {
+      const marker = '/home/user/orphan-heartbeat.txt';
+      const res = await bash(
+        `rm -f ${marker} && ( ( while true; do date +%s%N >> ${marker}; sleep 0.05; done ) </dev/null >/dev/null 2>&1 & ) && sleep 0.1 && echo parent-done`,
+        { roots: { '/workspace': { hostPath: wsA } } },
+      );
+      assert.equal(res.exitCode, 0, res.stderr);
+      assert.match(res.stdout, /parent-done/);
+
+      // Snapshot marker right after exec resolves, wait 300ms, verify no orphan kept writing
+      const snap1 = await bash(`wc -l < ${marker} 2>/dev/null || echo 0`);
+      await new Promise(r => setTimeout(r, 300));
+      const snap2 = await bash(`wc -l < ${marker} 2>/dev/null || echo 0`);
+      assert.equal(snap1.stdout.trim(), snap2.stdout.trim(), 'Double-forked daemon must be dead before exec resolves');
+
+      // Background child inheriting stdout MUST NOT hang exec()
+      const t0 = performance.now();
+      const bgStdout = await bash('sleep 300 & echo immediate-exit', { timeoutMs: 10_000 });
+      assert.equal(bgStdout.exitCode, 0, bgStdout.stderr);
+      assert.match(bgStdout.stdout, /immediate-exit/);
+      assert.ok(performance.now() - t0 < 5_000, 'exec must not wait for background child holding stdout');
+    });
+
+    await t.test('Round A P0/P1 hardening: PID namespace /proc isolation, seccomp AF_VSOCK block, privileged PATH, invalid limits', async () => {
+      // 1. Fresh PID namespace: PID 1 is this run's process; concurrent run's /proc/<pid> is invisible
+      const procCheck = await bash('echo "SELF=$$" && ls /proc | grep -E "^[0-9]+$" | wc -l');
+      assert.equal(procCheck.exitCode, 0, procCheck.stderr);
+      assert.match(procCheck.stdout, /SELF=1/);
+
+      // 2. AF_VSOCK port 564 (9p server) is blocked by seccomp-BPF even on networked runs!
+      const vsockCheck = await bash(`python3 -c "
+import socket, errno
+try:
+    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    s.connect((2, 564))
+    print('VSOCK_LEAK')
+except OSError as e:
+    print('VSOCK_SECCOMP_BLOCKED:' + str(e.errno))
+"`);
+      assert.equal(vsockCheck.exitCode, 0, vsockCheck.stderr);
+      assert.match(vsockCheck.stdout, /VSOCK_SECCOMP_BLOCKED:13/); // EACCES
+
+      // 3. Privileged run gets system-only PATH (no /home/user/.local/bin)
+      const privPath = await bash('echo "$PATH"', { privileged: true });
+      assert.equal(privPath.exitCode, 0);
+      assert.ok(!privPath.stdout.includes('/home/user'), 'privileged PATH must not include /home/user');
+
+      // 4. Invalid cgroup limits rejected upfront
+      await assert.rejects(() => bash('true', { memoryMaxBytes: -1 }), { code: 'INVALID_OPTIONS' });
+      await assert.rejects(() => bash('true', { pidsMax: 0 }), { code: 'INVALID_OPTIONS' });
+    });
+
+    await t.test('RPC-01/02: 200 KiB & 512 KiB scripts bypass 64 KiB TTY limit; >1 MiB stdout truncates without killing', async () => {
+      const padding200k = '# ' + 'x'.repeat(200 * 1024) + '\n';
+      const r200 = await bash(`${padding200k}echo "OK_200K"`, {
+        roots: { '/workspace': { hostPath: wsA } },
+      });
+      assert.equal(r200.exitCode, 0, r200.stderr);
+      assert.equal(r200.stdout.trim(), 'OK_200K');
+
+      const padding512k = '# ' + 'y'.repeat(512 * 1024) + '\n';
+      const r512 = await bash(`${padding512k}echo "OK_512K"`, {
+        roots: { '/workspace': { hostPath: wsA } },
+      });
+      assert.equal(r512.exitCode, 0, r512.stderr);
+      assert.equal(r512.stdout.trim(), 'OK_512K');
+
+      // Generate 1.5 MiB stdout, write sentinel file at the end -> script must NOT be SIGKILLed, exit 0, stdout truncated
+      const rBig = await bash(
+        `node -e "process.stdout.write('A'.repeat(1_500_000));" && printf "SURVIVED" > /workspace/survived.txt`,
+        {
+          roots: { '/workspace': { hostPath: wsA } },
+          outputBytes: 64 * 1024,
+        },
+      );
+      assert.equal(rBig.exitCode, 0, rBig.stderr);
+      assert.equal(rBig.stdoutTruncated, true);
+      assert.ok(Buffer.byteLength(rBig.stdout) <= 64 * 1024);
+      assert.equal(readFileSync(join(wsA, 'survived.txt'), 'utf8'), 'SURVIVED');
+    });
+
+    await t.test('AUTH-01/02: MITM CA trust (curl/node/python), dual accounts, live revoke, DNS exfil block', async () => {
+      const url = `https://api.local.test:${httpsTarget.port}/echo`;
+      const lease1 = machine.grantCredentials({
+        ACCT1: { hosts: ['api.local.test'], ports: [httpsTarget.port], value: 'REAL_SECRET_ONE' },
+      });
+      const lease2 = machine.grantCredentials({
+        ACCT2: { hosts: ['api.local.test'], ports: [httpsTarget.port], value: 'REAL_SECRET_TWO' },
+      });
+      const tok1 = lease1.env.ACCT1;
+      const tok2 = lease2.env.ACCT2;
+      assert.equal(tok1.length, 128);
+      assert.equal(tok2.length, 128);
+
+      // curl trusts injected CA & substitutes both account tokens on the same host
+      const curlRes = await bash(
+        `curl -sS -H "Authorization: Bearer $ACCT1" -H "X-Api-Key: $ACCT2" "${url}"`,
+        { env: { ACCT1: tok1, ACCT2: tok2 } },
+      );
+      assert.equal(curlRes.exitCode, 0, curlRes.stderr);
+      const curlJson = JSON.parse(curlRes.stdout);
+      assert.equal(curlJson.auth, 'Bearer REAL_SECRET_ONE');
+      assert.equal(curlJson.custom, 'REAL_SECRET_TWO');
+
+      // Node & Python also trust the injected CA automatically
+      const langRes = await bash(
+        `node -e "fetch('${url}', { headers: { Authorization: 'Bearer ' + process.env.ACCT1 } }).then(r=>r.json()).then(d=>console.log('NODE:' + d.auth))" && ` +
+        `python3 -c "import os, urllib.request, json; req=urllib.request.Request('${url}', headers={'Authorization':'Bearer ' + os.environ['ACCT2']}); print('PY:' + json.loads(urllib.request.urlopen(req).read())['auth'])"`,
+        { env: { ACCT1: tok1, ACCT2: tok2 } },
+      );
+      assert.equal(langRes.exitCode, 0, langRes.stderr);
+      assert.match(langRes.stdout, /NODE:Bearer REAL_SECRET_ONE/);
+      assert.match(langRes.stdout, /PY:Bearer REAL_SECRET_TWO/);
+
+      // Revoking lease1 stops substituting ACCT1 immediately while lease2 keeps working
+      lease1.revoke();
+      const afterRevoke = await bash(
+        `curl -sS -H "Authorization: Bearer $ACCT1" -H "X-Api-Key: $ACCT2" "${url}"`,
+        { env: { ACCT1: tok1, ACCT2: tok2 } },
+      );
+      assert.equal(afterRevoke.exitCode, 0, afterRevoke.stderr);
+      const afterJson = JSON.parse(afterRevoke.stdout);
+      assert.equal(afterJson.auth, `Bearer ${tok1}`, 'Revoked token must NOT be substituted');
+      assert.equal(afterJson.custom, 'REAL_SECRET_TWO', 'Unrevoked peer account must still work');
+      lease2.revoke();
+
+      // Disallowed external domain fails closed without DNS exfiltration
+      const blocked = await bash('curl -sS --max-time 5 https://exfil.evil-example.invalid/ 2>&1; echo "RC=$?"');
+      assert.match(blocked.stdout, /RC=[1-9]/);
+    });
+
+    await t.test('JS-01: isolateNetwork + isolateHome block IP/AF_VSOCK/home, rawBinaryStdout streams 10 MiB cleanly', async () => {
+      await bash('printf "private-user-home-secret" > /home/user/.roundb-secret', { roots: {} });
+      const homeIsolated = await bash(
+        'test ! -e /home/user/.roundb-secret && echo HOME_ISOLATED_OK',
+        { isolateNetwork: true, isolateHome: true, roots: {} },
+      );
+      assert.equal(homeIsolated.exitCode, 0, homeIsolated.stderr);
+      assert.match(homeIsolated.stdout, /HOME_ISOLATED_OK/);
+      const homeStillThere = await bash('cat /home/user/.roundb-secret && rm -f /home/user/.roundb-secret', { roots: {} });
+      assert.equal(homeStillThere.stdout, 'private-user-home-secret');
+
+      const netCheck = await bash(
+        `python3 -c "
+import socket, sys
+try:
+    s = socket.create_connection(('127.0.0.1', ${httpsTarget.port}), timeout=2)
+    print('TCP_LEAK')
+    sys.exit(1)
+except OSError as e:
+    print('TCP_BLOCKED:' + type(e).__name__)
+try:
+    vs = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    vs.settimeout(2)
+    vs.connect((2, 80))
+    print('VSOCK_LEAK')
+    sys.exit(1)
+except OSError as e:
+    print('VSOCK_BLOCKED:' + str(e.errno))
+"`,
+        { isolateNetwork: true, roots: {} },
+      );
+      assert.equal(netCheck.exitCode, 0, netCheck.stderr);
+      assert.match(netCheck.stdout, /TCP_BLOCKED/);
+      assert.match(netCheck.stdout, /VSOCK_BLOCKED/);
+
+      // Stream 10 MiB binary through rawBinaryStdout and verify exact SHA-256
+      const expectedBytes = 10 * 1024 * 1024;
+      const hash = createHash('sha256');
+      let total = 0;
+      const handle = await machine.spawn(
+        ['node', '-e', `
+const chunk = Buffer.alloc(65536);
+for (let i = 0; i < chunk.length; i++) chunk[i] = (i * 31) & 0xff;
+let remaining = ${expectedBytes};
+function pump() {
+  while (remaining > 0) {
+    const n = Math.min(remaining, chunk.length);
+    remaining -= n;
+    if (!process.stdout.write(chunk.subarray(0, n))) {
+      process.stdout.once('drain', pump);
+      return;
+    }
+  }
+}
+pump();
+`],
+        { isolateNetwork: true, roots: {}, rawBinaryStdout: true },
+      );
+      handle.stdout.on('data', (chunk) => {
+        total += chunk.length;
+        hash.update(chunk);
+      });
+      const done = await handle.wait();
+      assert.equal(done.exitCode, 0, done.stderr);
+      assert.equal(total, expectedBytes);
+
+      const expectedHash = createHash('sha256');
+      const chunk = Buffer.alloc(65536);
+      for (let i = 0; i < chunk.length; i++) chunk[i] = (i * 31) & 0xff;
+      let rem = expectedBytes;
+      while (rem > 0) {
+        const n = Math.min(rem, chunk.length);
+        expectedHash.update(chunk.subarray(0, n));
+        rem -= n;
+      }
+      assert.equal(hash.digest('hex'), expectedHash.digest('hex'));
+    });
+
+    await t.test('Guest HTTP server preview via machine.fetch() and connect()', async () => {
+      const srv = await machine.spawn(
+        ['node', '-e', `
+const http = require('node:http');
+const s = http.createServer((req, res) => {
+  res.writeHead(200, { 'content-type': 'text/plain' });
+  res.end('hello-from-guest:' + req.url);
+});
+s.listen(18080, '127.0.0.1', () => console.log('READY'));
+`],
+        { roots: {} },
+      );
+      await new Promise((resolve, reject) => {
+        let out = '';
+        const timer = setTimeout(() => reject(new Error('Guest HTTP server did not start')), 15_000);
+        srv.stdout.on('data', c => {
+          out += c.toString('utf8');
+          if (out.includes('READY')) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+
+      const resp = await machine.fetch('http://127.0.0.1:18080/preview-check');
+      assert.equal(resp.status, 200);
+      assert.equal(await resp.text(), 'hello-from-guest:/preview-check');
+
+      await srv.kill();
+      await assert.rejects(() => srv.wait(), (err) => err?.code === 'KILLED');
+    });
+
+    await t.test('Tool packs: hot mountPack(), unmountPack(), SHA-256 rejection, and /run/wasmdbox/pack-src hidden', async () => {
+      if (USE_SPLIT_IMAGES) {
+        const gitPack = join(ROOT_DIR, 'assets/distro/pack-git.erofs');
+        assert.ok(machine.mountedPacks().includes('git'));
+        await machine.unmountPack('git');
+        assert.ok(!machine.mountedPacks().includes('git'));
+        const missing = await bash('command -v git || echo GIT_UNMOUNTED');
+        assert.match(missing.stdout, /GIT_UNMOUNTED/);
+
+        // SHA-256 mismatch must fail closed
+        await assert.rejects(
+          () => machine.mountPack({ name: 'git', path: gitPack, sha256: '0'.repeat(64) }),
+          err => err instanceof MachineError && err.code === 'IMAGE_INVALID',
+        );
+
+        // Hot-mount pack back at runtime without rebooting VM
+        await machine.mountPack({ name: 'git', path: gitPack });
+        assert.ok(machine.mountedPacks().includes('git'));
+        const restored = await bash('git --version && ls /run/wasmdbox/pack-src 2>/dev/null || echo PACK_SRC_HIDDEN');
+        assert.equal(restored.exitCode, 0, restored.stderr);
+        assert.match(restored.stdout, /git version/);
+        assert.match(restored.stdout, /PACK_SRC_HIDDEN/);
+
+        // Logical overlayfs merge: mount two separate .erofs packs into a single read-only /opt/seawork tree
+        const nodePack = join(ROOT_DIR, 'assets/distro/pack-node24.erofs');
+        await machine.mountPack({ name: 'ovl-node', path: nodePack, overlayTarget: '/opt/seawork' });
+        await machine.mountPack({ name: 'ovl-git', path: gitPack, overlayTarget: '/opt/seawork' });
+        const ovlCheck = await bash(
+          '/opt/seawork/bin/node -v && /opt/seawork/bin/git --version && (touch /opt/seawork/ro-test 2>/dev/null && echo OVL_RW || echo OVL_RO_OK) && (ls /run/wasmdbox/pack-mnt 2>/dev/null && echo MNT_LEAK || echo MNT_HIDDEN)',
+        );
+        assert.equal(ovlCheck.exitCode, 0, ovlCheck.stderr);
+        assert.match(ovlCheck.stdout, /v24\./);
+        assert.match(ovlCheck.stdout, /git version/);
+        assert.match(ovlCheck.stdout, /OVL_RO_OK/);
+        assert.match(ovlCheck.stdout, /MNT_HIDDEN/);
+
+        // Unmounting one member seamlessly transitions /opt/seawork from 2-layer overlayfs to 1-layer RO bind
+        await machine.unmountPack('ovl-git');
+        const ovlSingle = await bash('/opt/seawork/bin/node -v && (test -e /opt/seawork/bin/git && echo GIT_LEFT || echo GIT_REMOVED)');
+        assert.equal(ovlSingle.exitCode, 0, ovlSingle.stderr);
+        assert.match(ovlSingle.stdout, /v24\./);
+        assert.match(ovlSingle.stdout, /GIT_REMOVED/);
+
+        await machine.unmountPack('ovl-node');
+        const ovlEmpty = await bash('test -e /opt/seawork/bin/node && echo NODE_LEFT || echo OVL_EMPTY');
+        assert.match(ovlEmpty.stdout, /OVL_EMPTY/);
+      }
+    });
+
+    await t.test('Persistence across reboot & resetSystemOverlay() preserving /home/user', async () => {
+      const w1 = await bash('printf "keep-me-forever" > "$HOME/my-note.txt"');
+      assert.equal(w1.exitCode, 0, w1.stderr);
+      const wSys = await bash('mkdir -p /usr/local/share/sys-layer && printf "sys-state" > /usr/local/share/sys-layer/flag', { privileged: true });
+      assert.equal(wSys.exitCode, 0, wSys.stderr);
+      await machine.close();
+
+      // Reboot on the same kwdata.img -> both user file AND system overlay persist
+      machine = await LinuxMachine.boot({
+        image: { distroPath: DISTRO_PATH },
+        dataDisk: { path: dataDiskPath },
+        packs: SPLIT_PACKS,
+      });
+      const r1 = await bash('cat "$HOME/my-note.txt" && echo ":" && cat /usr/local/share/sys-layer/flag');
+      assert.equal(r1.exitCode, 0, r1.stderr);
+      assert.match(r1.stdout, /keep-me-forever/);
+      assert.match(r1.stdout, /sys-state/);
+
+      // resetSystemOverlay() marks overlay for discard on next boot while keeping /home/user intact!
+      await machine.resetSystemOverlay();
+      await machine.close();
+      machine = await LinuxMachine.boot({
+        image: { distroPath: DISTRO_PATH },
+        dataDisk: { path: dataDiskPath },
+        packs: SPLIT_PACKS,
+      });
+      const r2 = await bash('cat "$HOME/my-note.txt" && (test -e /usr/local/share/sys-layer/flag && echo "SYS_REMAINED" || echo "SYS_RESET_OK")');
+      assert.equal(r2.exitCode, 0, r2.stderr);
+      assert.match(r2.stdout, /keep-me-forever/);
+      assert.match(r2.stdout, /SYS_RESET_OK/);
+    });
+  } finally {
+    if (machine) await machine.close().catch(() => {});
+    await httpsTarget.close().catch(() => {});
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

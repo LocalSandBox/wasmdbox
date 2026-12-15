@@ -1,0 +1,206 @@
+name: Build and Publish EROFS Images
+
+on:
+  push:
+    tags: ['images-v*']
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'Comma-separated targets to build (all, base, node24, python313-uv, git)'
+        required: false
+        default: 'all'
+      release_tag:
+        description: 'Optional GitHub Release tag to publish (e.g. images-v2026.12.1). Leave empty to only upload workflow artifacts.'
+        required: false
+        default: ''
+      build_runtime_bundle:
+        description: 'Also merge node24 + python313-uv + git into a single pack-runtime-bundle.erofs'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Resolve image targets
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+    steps:
+      - name: Compute build matrix
+        id: plan
+        env:
+          INPUT_TARGETS: ${{ github.event.inputs.targets || 'all' }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag || '' }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          const ALL = ['base', 'node24', 'python313-uv', 'git'];
+          const raw = (process.env.INPUT_TARGETS || 'all')
+            .split(',')
+            .map(s => s.trim())
+            .filter(Boolean);
+          const targets = raw.includes('all') ? ALL : [...new Set(raw)];
+          for (const t of targets) {
+            if (!ALL.includes(t)) throw new Error(`Unsupported target: ${t}`);
+          }
+          const releaseTag =
+            process.env.REF_TYPE === 'tag' && process.env.REF_NAME.startsWith('images-v')
+              ? process.env.REF_NAME
+              : process.env.INPUT_TAG.trim();
+          appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(targets)}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `release_tag=${releaseTag}\n`);
+          JS
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Build ${{ matrix.target }} EROFS image
+        run: node scripts/build-images.mjs "${{ matrix.target }}" --out .artifacts/images
+      - name: Upload ${{ matrix.target }} artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: image-${{ matrix.target }}
+          path: |
+            .artifacts/images/*.erofs
+            .artifacts/images/*.kwsparse.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  assemble:
+    name: Assemble manifest and publish release
+    needs: [plan, build]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Download all built image artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: .artifacts/release-images
+      - name: Optionally merge runtime packs into single bundle
+        if: ${{ github.event.inputs.build_runtime_bundle == 'true' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends erofs-utils
+          packs=()
+          for f in pack-node24.erofs pack-python313-uv.erofs pack-git.erofs; do
+            if [ -f ".artifacts/release-images/$f" ]; then
+              packs+=(".artifacts/release-images/$f")
+            fi
+          done
+          if [ "${#packs[@]}" -gt 0 ]; then
+            node scripts/merge-erofs.mjs \
+              --out .artifacts/release-images/pack-runtime-bundle.erofs \
+              --label pack:runtime \
+              "${packs[@]}"
+          fi
+      - name: Generate images-manifest.json and SHA256SUMS
+        env:
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          import { createReadStream, readdirSync, statSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const dir = '.artifacts/release-images';
+          const tag = process.env.RELEASE_TAG;
+          const baseUrl = tag ? `https://github.com/${process.env.REPO}/releases/download/${tag}` : '';
+
+          async function sha256(filePath) {
+            return new Promise((resolve, reject) => {
+              const h = createHash('sha256');
+              const s = createReadStream(filePath);
+              s.on('data', c => h.update(c));
+              s.on('error', reject);
+              s.on('end', () => resolve(h.digest('hex')));
+            });
+          }
+
+          const files = readdirSync(dir)
+            .filter(f => f.endsWith('.erofs') || f.endsWith('.kwsparse.gz'))
+            .sort();
+          const artifacts = {};
+          const sums = [];
+          for (const file of files) {
+            const full = join(dir, file);
+            const bytes = statSync(full).size;
+            const hash = await sha256(full);
+            const kind = file === 'base-debian.erofs'
+              ? 'base'
+              : file.endsWith('.kwsparse.gz')
+                ? 'dataDiskTemplate'
+                : 'pack';
+            const name = kind === 'pack' ? file.replace(/^pack-/, '').replace(/\.erofs$/, '') : undefined;
+            artifacts[file] = {
+              kind,
+              ...(name ? { name } : {}),
+              file,
+              bytes,
+              sha256: hash,
+              ...(baseUrl ? { url: `${baseUrl}/${file}` } : {}),
+            };
+            sums.push(`${hash}  ${file}`);
+          }
+          const manifest = {
+            schemaVersion: 1,
+            abiVersion: 'debian13-base-abi1',
+            ...(tag ? { releaseTag: tag } : {}),
+            builtAt: new Date().toISOString(),
+            artifacts,
+          };
+          writeFileSync(join(dir, 'images-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+          writeFileSync(join(dir, 'SHA256SUMS.txt'), sums.join('\n') + '\n');
+          console.log(JSON.stringify(manifest, null, 2));
+          JS
+      - name: Upload combined release bundle artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: images-release-bundle
+          path: .artifacts/release-images/*
+          if-no-files-found: error
+          retention-days: 30
+      - name: Create or update GitHub Release
+        if: needs.plan.outputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" .artifacts/release-images/* --clobber
+          else
+            gh release create "$RELEASE_TAG" .artifacts/release-images/* \
+              --title "$RELEASE_TAG" \
+              --notes-file .artifacts/release-images/SHA256SUMS.txt
+          fi

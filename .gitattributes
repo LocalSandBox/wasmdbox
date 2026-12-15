@@ -1,4 +1,4 @@
 * text=auto eol=lf
-*.webc binary
+*.erofs binary
+*.kwsparse.gz binary
 *.wasm binary
-assets/runtime/*.bin binary
