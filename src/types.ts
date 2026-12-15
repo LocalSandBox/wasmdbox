@@ -31,7 +31,7 @@ export interface HostRootMount {
 export interface ReadonlyDiskMount {
   path: string;
   sha256?: string;
-  /** Informational guest mount point (e.g. '/opt/seawork', auto-mounted by label 'seaworktools' or 'pack:<name>'). */
+  /** Informational guest mount point (e.g. '/opt/wasmdbox', auto-mounted by label 'wasmdboxtools' or 'pack:<name>'). */
   guestPath?: string;
 }
 
@@ -43,7 +43,7 @@ export interface ToolPackMount {
   /** Optional SHA-256 hex digest verified before mounting. */
   sha256?: string;
   /**
-   * Optional shared read-only target directory under `/opt/` (e.g. `'/opt/seawork'`) into which
+   * Optional shared read-only target directory under `/opt/` (e.g. `'/opt/wasmdbox'`) into which
    * multiple independent `.erofs` packs are logically merged via Linux `overlayfs` (zero recompression).
    * When omitted, the pack mounts at `/opt/packs/<name>` and links `bin/*` into `/opt/packs/bin`.
    */
@@ -58,7 +58,7 @@ export interface BundledDistroInfo {
 }
 
 export interface MachineImageOptions {
-  /** Path to the Debian arm64 erofs base distro image. Defaults to the bundled seawork-debian.erofs. */
+  /** Path to the Debian arm64 erofs base distro image. Defaults to the bundled wasmdbox-debian.erofs. */
   distroPath?: string;
   /** Optional SHA-256 hex digest to verify before booting. */
   sha256?: string;
@@ -114,7 +114,7 @@ export interface CommandOptions {
   cwd?: string;
   env?: Readonly<Record<string, string>>;
   /**
-   * Per-execution virtual root mounts (e.g. { '/workspace': { hostPath, readOnly: false, denyWritePaths: ['.seawork'] } }).
+   * Per-execution virtual root mounts (e.g. { '/workspace': { hostPath, readOnly: false, denyWritePaths: ['.protected'] } }).
    * Omitted virtual paths do not exist in the pivoted root (ENOENT).
    */
   roots?: Readonly<Record<string, HostRootMount>>;

@@ -3,7 +3,7 @@
 ## Requirement
 
 - Replace the ephemeral `@wasmer/sdk` + WEBC/WASIX sandbox runtime with a single resident arm64 Debian 13 Linux virtual machine powered by `pithings/unkernel` (`unkernel@0.3.0-261211-8c60aa6`).
-- Preserve all SeaWork capability-isolation invariants across concurrent runs in one shared VM: per-run virtual root visibility, `.seawork` write protection, immediate host-edit visibility, deterministic process-tree cleanup, L4 + MITM credential substitution with live revocation, and zero-network isolation for `local-javascript`.
+- Preserve all wasmdbox capability-isolation invariants across concurrent runs in one shared VM: per-run virtual root visibility, `.protected` write protection, immediate host-edit visibility, deterministic process-tree cleanup, L4 + MITM credential substitution with live revocation, and zero-network isolation for `local-javascript`.
 - Support persistent user tool installs (`apt`, `pip`, `uv`, `npm`, `/home/user`) across chats and restarts on a 32 GiB sparse ext4 `kwdata.img`, with a non-destructive system overlay reset that preserves `/home/user`.
 - Keep offline startup self-contained with zero host network fetches.
 
@@ -18,8 +18,8 @@
   - *Benefit*: ~50 ms warm command latency, real Debian 13 + Node 24 + Python 3.13 + `uv` + `git`, persistent user packages across chats, and zero Wasmer/WEBC patches.
   - *Cost / Non-goal*: Breaking major version (`2.0.0`); callers must adapt from `Sandbox.create()` to `LinuxMachine.boot()` and from WEBC `extraPkgs` to read-only EROFS tool disks (`readonlyDisks`).
 - **Example (Timeline Scenario)**:
-  - `T0`: Desktop starts and calls `LinuxMachine.boot({ dataDisk: { path: '<userData>/linux-vm/kwdata.img' }, readonlyDisks: [{ path: 'seawork-clis.erofs' }] })`.
-  - `T1 (0.6–3.6 s)`: Debian 13 arm64 boots inline SMP (`worker: false`, 2–4 vCPUs, zram enabled) and mounts `/home/user` from `/data/home/user` and `/opt/seawork` from `seaworktools`.
+  - `T0`: Desktop starts and calls `LinuxMachine.boot({ dataDisk: { path: '<userData>/linux-vm/kwdata.img' }, readonlyDisks: [{ path: 'wasmdbox-clis.erofs' }] })`.
+  - `T1 (0.6–3.6 s)`: Debian 13 arm64 boots inline SMP (`worker: false`, 2–4 vCPUs, zram enabled) and mounts `/home/user` from `/data/home/user` and `/opt/wasmdbox` from `wasmdboxtools`.
   - `T2`: Chat A runs `pip install pandas` and reads `/workspace/report.csv` (53–225 ms per exec).
   - `T3`: Chat B opens an hour later and runs `python3 -c 'import pandas'` immediately with its own isolated `/workspace` mount and zero re-installation.
 
@@ -44,9 +44,9 @@
   - *Benefit*: Zero stale reads when host `edit_file` is immediately followed by guest `bash`.
   - *Cost / Non-goal*: Host tools that mutate workspace files must call `machine.bumpRootGeneration(rootHostPath)`.
 - **Example (Timeline Scenario)**:
-  - `T0`: Bash reads `/workspace/hello.txt` (`"version-1"`) via `/mnt/seawork/r-1-g1`.
+  - `T0`: Bash reads `/workspace/hello.txt` (`"version-1"`) via `/mnt/wasmdbox/r-1-g1`.
   - `T1 (+5 ms)`: Host `edit_file` atomically renames `hello.txt.tmp` -> `hello.txt` (`"version-2"`) and calls `machine.bumpRootGeneration(workspaceHostPath)` (generation `1 -> 2`).
-  - `T2 (+10 ms)`: Next Bash command mounts fresh `/mnt/seawork/r-2-g2` and immediately reads `"version-2"`.
+  - `T2 (+10 ms)`: Next Bash command mounts fresh `/mnt/wasmdbox/r-2-g2` and immediately reads `"version-2"`.
 
 ### Native `KWSPARS1` 32 GiB Sparse Data Disk & `MemoryFs` Large-Script Bypass [Hardcode, Implicit Condition]
 

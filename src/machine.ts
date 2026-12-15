@@ -36,7 +36,7 @@ import type {
 } from './types.js';
 
 export const NETWORK_PORT_POLICY_VERSION = 1;
-export const DEFAULT_PATH = '/opt/seawork/bin:/opt/packs/bin:/home/user/.local/bin:/usr/local/bin:/usr/bin:/bin';
+export const DEFAULT_PATH = '/opt/wasmdbox/bin:/opt/packs/bin:/home/user/.local/bin:/usr/local/bin:/usr/bin:/bin';
 const PRIVILEGED_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 const DEFAULT_OUTPUT_BYTES = 512 * 1024;
 const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
@@ -493,7 +493,7 @@ export class LinuxMachine {
   /**
    * Hot-mount an independent read-only EROFS tool pack via loop device without rebooting.
    * - Standalone (no overlayTarget): mounts at /opt/packs/<name> and links bin/* into /opt/packs/bin.
-   * - Overlay-merged (with overlayTarget, e.g. '/opt/seawork'): loop-mounts under /run/wasmdbox/pack-mnt/<name>
+   * - Overlay-merged (with overlayTarget, e.g. '/opt/wasmdbox'): loop-mounts under /run/wasmdbox/pack-mnt/<name>
    *   and logically merges all packs sharing that overlayTarget via read-only Linux overlayfs.
    */
   async mountPack(pack: ToolPackMount): Promise<void> {
@@ -615,7 +615,7 @@ export class LinuxMachine {
   }
 
   /**
-   * Synchronize a shared read-only overlayTarget (e.g. '/opt/seawork') across all loop-mounted
+   * Synchronize a shared read-only overlayTarget (e.g. '/opt/wasmdbox') across all loop-mounted
    * packs assigned to it: 0 packs -> unmounted, 1 pack -> read-only bind, >=2 packs -> read-only overlayfs.
    */
   async #syncOverlayTarget(target: string): Promise<void> {
@@ -1202,7 +1202,7 @@ export class LinuxMachine {
 
     const mounting = (async (): Promise<ManagedRootEntry> => {
       const seq = this.#nextMountSeq++;
-      const guestMountPath = `/mnt/seawork/r-${seq}-g${generation}`;
+      const guestMountPath = `/mnt/wasmdbox/r-${seq}-g${generation}`;
       const guardedFs = new GuardedHostFs({
         hostPath: canonical,
         readOnly,

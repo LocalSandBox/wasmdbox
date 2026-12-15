@@ -14,10 +14,10 @@ const consumer = join(temporary, 'consumer');
 const permissions = [];
 
 const baseDistro = join(root, 'assets/distro/base-debian.erofs');
-const legacyDistro = join(root, 'assets/distro/seawork-debian.erofs');
+const legacyDistro = join(root, 'assets/distro/wasmdbox-debian.erofs');
 const nodePack = join(root, 'assets/distro/pack-node24.erofs');
 const testDistro = existsSync(baseDistro) ? baseDistro : legacyDistro;
-assert.ok(existsSync(testDistro), 'Missing base-debian.erofs or seawork-debian.erofs in assets/distro; run npm run images:build first');
+assert.ok(existsSync(testDistro), 'Missing base-debian.erofs or wasmdbox-debian.erofs in assets/distro; run npm run images:build first');
 
 try {
   const packed = JSON.parse(await run(npm, ['pack', '--ignore-scripts', '--json', '--pack-destination', temporary], root));

@@ -397,7 +397,7 @@ static void setup_pivot_root(const char *run_id, const struct bind_spec *binds,
     bind_mount(binds[i].src, dst, binds[i].read_only);
   }
 
-  /* Pivot root and detach old root so /mnt/seawork and /data/distros disappear. */
+  /* Pivot root and detach old root so /mnt/wasmdbox and /data/distros disappear. */
   char oldroot[PATH_MAX];
   snprintf(oldroot, sizeof(oldroot), "%s/.oldroot", staging);
   if (mkdir(oldroot, 0700) < 0) die("mkdir .oldroot");

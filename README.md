@@ -20,8 +20,8 @@ const machine = await LinuxMachine.boot({
     { name: 'python313-uv', path: '/path/to/pack-python313-uv.erofs' },
     { name: 'git', path: '/path/to/pack-git.erofs' },
     // Multiple independent CLI packs can be logically merged into one read-only directory via overlayfs:
-    { name: 'gws', path: '/path/to/pack-gws.erofs', overlayTarget: '/opt/seawork' },
-    { name: 'jira', path: '/path/to/pack-jira.erofs', overlayTarget: '/opt/seawork' },
+    { name: 'gws', path: '/path/to/pack-gws.erofs', overlayTarget: '/opt/wasmdbox' },
+    { name: 'jira', path: '/path/to/pack-jira.erofs', overlayTarget: '/opt/wasmdbox' },
   ],
 });
 
@@ -29,7 +29,7 @@ const result = await machine.exec(['bash', '-lc', 'node -v && python3 --version 
   roots: {
     '/workspace': {
       hostPath: '/path/to/project',
-      denyWritePaths: ['.seawork'],
+      denyWritePaths: ['.protected'],
     },
   },
 });

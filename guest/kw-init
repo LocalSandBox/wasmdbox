@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# SeaWork Debian PID 1 for unkernel (adapted from pithings/unkernel kw-init).
+# wasmdbox Debian PID 1 for unkernel (adapted from pithings/unkernel kw-init).
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 if [ $$ != 1 ]; then
 	echo "kw-init: not PID 1" >&2
@@ -19,29 +19,29 @@ echo "+memory +pids" > /sys/fs/cgroup/wasmdbox/cgroup.subtree_control 2>/dev/nul
 # Bind persistent /home/user onto /data/home/user (outside overlayfs upper so kw-overlay discard keeps user files).
 if mountpoint -q /data 2>/dev/null; then
 	mkdir -p /data/home/user /home/user
-	if [ ! -f /data/home/user/.seawork-home-initialized ]; then
+	if [ ! -f /data/home/user/.wasmdbox-home-initialized ]; then
 		cp -rn /etc/skel/. /data/home/user/ 2>/dev/null || true
-		touch /data/home/user/.seawork-home-initialized
+		touch /data/home/user/.wasmdbox-home-initialized
 		chown -R 1000:1000 /data/home/user 2>/dev/null || true
 	fi
 	mount --bind /data/home/user /home/user 2>/dev/null || true
 fi
 
 # Initialize tmpfs CA bundle from immutable system roots (host may mount /run/wasmdbox/ca read-only on top).
-mkdir -p /run/wasmdbox/ca /run/wasmdbox/jobs /run/wasmdbox/roots /run/wasmdbox/pack-src /mnt/seawork /opt/seawork /opt/packs/bin
+mkdir -p /run/wasmdbox/ca /run/wasmdbox/jobs /run/wasmdbox/roots /run/wasmdbox/pack-src /mnt/wasmdbox /opt/wasmdbox /opt/packs/bin
 if [ -r /etc/ssl/certs/system-ca-certificates.crt ] && [ ! -e /run/wasmdbox/ca/ca-bundle.crt ]; then
 	cp /etc/ssl/certs/system-ca-certificates.crt /run/wasmdbox/ca/ca-bundle.crt 2>/dev/null || true
 fi
 
 # Auto-mount attached read-only EROFS tool disks:
-# - label "seaworktools" -> /opt/seawork (legacy combined tools disk)
+# - label "wasmdboxtools" -> /opt/wasmdbox (legacy combined tools disk)
 # - label "pack:<name>"  -> /opt/packs/<name> and symlink bin/* into /opt/packs/bin
 for dev in /dev/wd[a-p]; do
 	[ -b "$dev" ] || continue
 	lbl="$(blkid -s LABEL -o value "$dev" 2>/dev/null || true)"
 	case "$lbl" in
-		seaworktools)
-			mount -o ro "$dev" /opt/seawork 2>/dev/null || true
+		wasmdboxtools)
+			mount -o ro "$dev" /opt/wasmdbox 2>/dev/null || true
 			;;
 		pack:*)
 			pack_name="${lbl#pack:}"

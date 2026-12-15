@@ -135,7 +135,7 @@ if (targets.includes('base') && outDir === resolve(root, 'assets/distro')) {
     schemaVersion: 1,
     abiVersion: 'debian13-base-abi1',
     distro: {
-      name: 'seaworkdebian',
+      name: 'wasmdboxdebian',
       file: 'distro/base-debian.erofs',
       size: baseInfo.bytes,
       sha256: baseInfo.sha256,

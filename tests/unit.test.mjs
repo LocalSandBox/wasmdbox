@@ -85,8 +85,8 @@ test('GuardedHostFs enforces denyWritePaths, readOnly, and symlink escape protec
   const dir = mkdtempSync(join(tmpdir(), 'wasmdbox-gfs-'));
   const outside = mkdtempSync(join(tmpdir(), 'wasmdbox-outside-'));
   try {
-    mkdirSync(join(dir, '.seawork'), { recursive: true });
-    writeFileSync(join(dir, '.seawork/config.json'), '{"locked":true}');
+    mkdirSync(join(dir, '.protected'), { recursive: true });
+    writeFileSync(join(dir, '.protected/config.json'), '{"locked":true}');
     writeFileSync(join(dir, 'hello.txt'), 'world');
     writeFileSync(join(outside, 'secret.txt'), 'host-secret');
     symlinkSync(join(outside, 'secret.txt'), join(dir, 'escape-link'));
@@ -94,27 +94,27 @@ test('GuardedHostFs enforces denyWritePaths, readOnly, and symlink escape protec
     const gfs = new GuardedHostFs({
       hostPath: dir,
       readOnly: false,
-      denyWritePaths: ['.seawork'],
+      denyWritePaths: ['.protected'],
     });
 
     // Listing omits escape symlink and increments entriesOmitted
     const entries = gfs.readdir('/').map(e => e.name);
     assert.ok(entries.includes('hello.txt'));
-    assert.ok(entries.includes('.seawork'));
+    assert.ok(entries.includes('.protected'));
     assert.ok(!entries.includes('escape-link'));
     assert.ok(gfs.entriesOmitted >= 1);
 
-    // Reading .seawork is allowed, mutating it is denied with EPERM
-    const rd = gfs.open('/.seawork/config.json', { read: true });
+    // Reading .protected is allowed, mutating it is denied with EPERM
+    const rd = gfs.open('/.protected/config.json', { read: true });
     const data = rd.read(0, 64);
     assert.equal(Buffer.from(data).toString('utf8'), '{"locked":true}');
     rd.close();
 
-    assert.throws(() => gfs.open('/.seawork/config.json', { write: true }), /protected|EPERM/i);
-    assert.throws(() => gfs.setattr('/.seawork/config.json', { size: 0 }), /protected|EPERM/i);
-    assert.throws(() => gfs.remove('/.seawork/config.json'), /protected|EPERM/i);
-    assert.throws(() => gfs.rename('/hello.txt', '/.seawork/hijack.txt'), /protected|EPERM/i);
-    assert.throws(() => gfs.rename('/.seawork/config.json', '/stolen.json'), /protected|EPERM/i);
+    assert.throws(() => gfs.open('/.protected/config.json', { write: true }), /protected|EPERM/i);
+    assert.throws(() => gfs.setattr('/.protected/config.json', { size: 0 }), /protected|EPERM/i);
+    assert.throws(() => gfs.remove('/.protected/config.json'), /protected|EPERM/i);
+    assert.throws(() => gfs.rename('/hello.txt', '/.protected/hijack.txt'), /protected|EPERM/i);
+    assert.throws(() => gfs.rename('/.protected/config.json', '/stolen.json'), /protected|EPERM/i);
 
     // Normal writes work
     const wr = gfs.create('/created.txt', 0o644);

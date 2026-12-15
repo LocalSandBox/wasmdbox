@@ -20,11 +20,11 @@ import { basename, dirname, join, resolve } from 'node:path';
  * and falls back to Docker (`debian:trixie-slim`) on macOS/hosts without erofs-utils.
  *
  * Usage:
- *   node scripts/merge-erofs.mjs --out merged.erofs [--label seaworktools] <pack1.erofs> <pack2.erofs> ...
+ *   node scripts/merge-erofs.mjs --out merged.erofs [--label wasmdboxtools] <pack1.erofs> <pack2.erofs> ...
  */
 function parseArgs(argv) {
   let outFile = '';
-  let label = 'seaworktools';
+  let label = 'wasmdboxtools';
   let allowOverwrite = false;
   const inputs = [];
   for (let i = 0; i < argv.length; i++) {

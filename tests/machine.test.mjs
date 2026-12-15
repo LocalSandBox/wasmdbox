@@ -13,7 +13,7 @@ import { LinuxMachine, MachineError } from '../dist/index.js';
 
 const ROOT_DIR = fileURLToPath(new URL('../', import.meta.url));
 const BASE_DISTRO_PATH = join(ROOT_DIR, 'assets/distro/base-debian.erofs');
-const LEGACY_DISTRO_PATH = join(ROOT_DIR, 'assets/distro/seawork-debian.erofs');
+const LEGACY_DISTRO_PATH = join(ROOT_DIR, 'assets/distro/wasmdbox-debian.erofs');
 const USE_SPLIT_IMAGES = fs.existsSync(BASE_DISTRO_PATH);
 const DISTRO_PATH = USE_SPLIT_IMAGES ? BASE_DISTRO_PATH : LEGACY_DISTRO_PATH;
 const SPLIT_PACKS = USE_SPLIT_IMAGES
@@ -74,11 +74,11 @@ test('LinuxMachine Phase 1 end-to-end verification suite', { timeout: 240_000 },
   const wsA = join(tempRoot, 'chat-a');
   const wsB = join(tempRoot, 'chat-b');
   const extraRo = join(tempRoot, 'ro-docs');
-  mkdirSync(join(wsA, '.seawork'), { recursive: true });
+  mkdirSync(join(wsA, '.protected'), { recursive: true });
   mkdirSync(wsB, { recursive: true });
   mkdirSync(extraRo, { recursive: true });
   writeFileSync(join(wsA, 'hello.txt'), 'version-1');
-  writeFileSync(join(wsA, '.seawork/protected.txt'), 'immutable');
+  writeFileSync(join(wsA, '.protected/protected.txt'), 'immutable');
   writeFileSync(join(wsB, 'secret-b.txt'), 'only-chat-b');
   writeFileSync(join(extraRo, 'readme.md'), 'read-only-doc');
 
@@ -138,7 +138,7 @@ test('LinuxMachine Phase 1 end-to-end verification suite', { timeout: 240_000 },
 
     await t.test('FS-01/02/03: host atomic rename + bumpRootGeneration immediate visibility & denyWritePaths', async () => {
       const r1 = await bash('cat /workspace/hello.txt', {
-        roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.seawork'] } },
+        roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.protected'] } },
       });
       assert.equal(r1.stdout, 'version-1');
 
@@ -149,32 +149,32 @@ test('LinuxMachine Phase 1 end-to-end verification suite', { timeout: 240_000 },
       machine.bumpRootGeneration(wsA);
 
       const r2 = await bash('cat /workspace/hello.txt', {
-        roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.seawork'] } },
+        roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.protected'] } },
       });
       assert.equal(r2.stdout, 'version-2-atomic', 'Fresh 9p superblock must immediately reflect host atomic rename');
 
-      // denyWritePaths blocks writes/renames/truncates under .seawork
+      // denyWritePaths blocks writes/renames/truncates under .protected
       const r3 = await bash(
-        'echo hacked > /workspace/.seawork/protected.txt 2>&1; echo "RC=$?"',
-        { roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.seawork'] } } },
+        'echo hacked > /workspace/.protected/protected.txt 2>&1; echo "RC=$?"',
+        { roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.protected'] } } },
       );
       assert.match(r3.stdout, /RC=[1-9]/);
-      assert.equal(readFileSync(join(wsA, '.seawork/protected.txt'), 'utf8'), 'immutable');
+      assert.equal(readFileSync(join(wsA, '.protected/protected.txt'), 'utf8'), 'immutable');
 
       // Guest write to /workspace persists to host
       const r4 = await bash('printf "from-guest" > /workspace/guest-out.txt', {
-        roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.seawork'] } },
+        roots: { '/workspace': { hostPath: wsA, denyWritePaths: ['.protected'] } },
       });
       assert.equal(r4.exitCode, 0, r4.stderr);
       assert.equal(readFileSync(join(wsA, 'guest-out.txt'), 'utf8'), 'from-guest');
     });
 
-    await t.test('NS-01/02: per-run mount namespace isolation, RO mounts, and hidden /mnt/seawork', async () => {
+    await t.test('NS-01/02: per-run mount namespace isolation, RO mounts, and hidden /mnt/wasmdbox', async () => {
       const res = await bash([
         'cat /docs/readme.md',
         'echo ""',
         'touch /docs/fail.txt 2>/dev/null && echo "RO_BROKEN" || echo "RO_OK"',
-        'ls /mnt/seawork 2>/dev/null && echo "MNT_LEAK" || echo "MNT_HIDDEN"',
+        'ls /mnt/wasmdbox 2>/dev/null && echo "MNT_LEAK" || echo "MNT_HIDDEN"',
         'ls /tmp-files 2>/dev/null && echo "OPT_LEAK" || echo "OPT_ABSENT"',
       ].join('\n'), {
         roots: {
@@ -463,12 +463,12 @@ s.listen(18080, '127.0.0.1', () => console.log('READY'));
         assert.match(restored.stdout, /git version/);
         assert.match(restored.stdout, /PACK_SRC_HIDDEN/);
 
-        // Logical overlayfs merge: mount two separate .erofs packs into a single read-only /opt/seawork tree
+        // Logical overlayfs merge: mount two separate .erofs packs into a single read-only /opt/wasmdbox tree
         const nodePack = join(ROOT_DIR, 'assets/distro/pack-node24.erofs');
-        await machine.mountPack({ name: 'ovl-node', path: nodePack, overlayTarget: '/opt/seawork' });
-        await machine.mountPack({ name: 'ovl-git', path: gitPack, overlayTarget: '/opt/seawork' });
+        await machine.mountPack({ name: 'ovl-node', path: nodePack, overlayTarget: '/opt/wasmdbox' });
+        await machine.mountPack({ name: 'ovl-git', path: gitPack, overlayTarget: '/opt/wasmdbox' });
         const ovlCheck = await bash(
-          '/opt/seawork/bin/node -v && /opt/seawork/bin/git --version && (touch /opt/seawork/ro-test 2>/dev/null && echo OVL_RW || echo OVL_RO_OK) && (ls /run/wasmdbox/pack-mnt 2>/dev/null && echo MNT_LEAK || echo MNT_HIDDEN)',
+          '/opt/wasmdbox/bin/node -v && /opt/wasmdbox/bin/git --version && (touch /opt/wasmdbox/ro-test 2>/dev/null && echo OVL_RW || echo OVL_RO_OK) && (ls /run/wasmdbox/pack-mnt 2>/dev/null && echo MNT_LEAK || echo MNT_HIDDEN)',
         );
         assert.equal(ovlCheck.exitCode, 0, ovlCheck.stderr);
         assert.match(ovlCheck.stdout, /v24\./);
@@ -476,15 +476,15 @@ s.listen(18080, '127.0.0.1', () => console.log('READY'));
         assert.match(ovlCheck.stdout, /OVL_RO_OK/);
         assert.match(ovlCheck.stdout, /MNT_HIDDEN/);
 
-        // Unmounting one member seamlessly transitions /opt/seawork from 2-layer overlayfs to 1-layer RO bind
+        // Unmounting one member seamlessly transitions /opt/wasmdbox from 2-layer overlayfs to 1-layer RO bind
         await machine.unmountPack('ovl-git');
-        const ovlSingle = await bash('/opt/seawork/bin/node -v && (test -e /opt/seawork/bin/git && echo GIT_LEFT || echo GIT_REMOVED)');
+        const ovlSingle = await bash('/opt/wasmdbox/bin/node -v && (test -e /opt/wasmdbox/bin/git && echo GIT_LEFT || echo GIT_REMOVED)');
         assert.equal(ovlSingle.exitCode, 0, ovlSingle.stderr);
         assert.match(ovlSingle.stdout, /v24\./);
         assert.match(ovlSingle.stdout, /GIT_REMOVED/);
 
         await machine.unmountPack('ovl-node');
-        const ovlEmpty = await bash('test -e /opt/seawork/bin/node && echo NODE_LEFT || echo OVL_EMPTY');
+        const ovlEmpty = await bash('test -e /opt/wasmdbox/bin/node && echo NODE_LEFT || echo OVL_EMPTY');
         assert.match(ovlEmpty.stdout, /OVL_EMPTY/);
       }
     });

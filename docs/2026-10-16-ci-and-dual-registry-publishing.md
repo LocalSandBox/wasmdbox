@@ -5,7 +5,7 @@
 Establish a release pipeline (`2026-09-29` `b6113a0`, `2026-10-15` `90ea33a`, `2026-10-16` `b43d93f`, `2026-10-17` `eb69280`) that:
 
 1. Validates every PR, `main` push, and `v*` release tag across Ubuntu 24.04, macOS 14, and Windows (including both non-JSPI and `--experimental-wasm-jspi` test runs, outside-repo read-only tarball consumption, and Linux patch ablations).
-2. Publishes the exact Linux-verified tarball independently to both public npm (OIDC trusted publishing with provenance) and internal `https://npm.sea.com/` (GitHub Secrets with strict credential hygiene).
+2. Publishes the exact Linux-verified tarball independently to both public npm (OIDC trusted publishing with provenance) and internal `https://npm.internal.example/` (GitHub Secrets with strict credential hygiene).
 
 ## Decision
 
@@ -27,14 +27,14 @@ Establish a release pipeline (`2026-09-29` `b6113a0`, `2026-10-15` `90ea33a`, `2
   3. **Public npm (`publish` job, environment `npm`)**: downloads the Linux `npm-package` artifact, checks tarball SHA-512 against `package-verification.json`, skips idempotently if that exact version already exists with identical integrity (fails if integrity differs), and runs `npm publish ... --ignore-scripts --access public --provenance --tag "$NPM_TAG"` using OIDC (`id-token: write`, no `NPM_TOKEN` secret). Requires npm Trusted Publisher configured for `LocalSandBox/wasmdbox`, workflow `publish.yml`, environment `npm`, with direct `npm publish` enabled.
   4. **Internal registry (`publish-internal` job, environment `npm-internal`)**: runs [`scripts/publish-internal.mjs`](../scripts/publish-internal.mjs) with GitHub Secrets `NPM_SEA_USERNAME` and `NPM_SEA_PASSWORD`.
      - Explicitly masks username, password, Base64 password, and Base64 `username:password` via `::add-mask::`.
-     - Verifies tarball SHA-512 against `package-verification.json` before contacting `https://npm.sea.com/`.
-     - Writes a temporary host-scoped `.npmrc` outside the checkout using an env-var placeholder (`//npm.sea.com/:_auth=${WASMDBOX_NPM_INTERNAL_AUTH}`), passes credentials only via child env, discards npm stdout/stderr, disables debug logs, overrides `publishConfig.registry` via `--registry=https://npm.sea.com/` with `--ignore-scripts` and no provenance, and cleans temp files in `finally` plus an `always()` workflow step.
+     - Verifies tarball SHA-512 against `package-verification.json` before contacting `https://npm.internal.example/`.
+     - Writes a temporary host-scoped `.npmrc` outside the checkout using an env-var placeholder (`//npm.internal.example/:_auth=${WASMDBOX_NPM_INTERNAL_AUTH}`), passes credentials only via child env, discards npm stdout/stderr, disables debug logs, overrides `publishConfig.registry` via `--registry=https://npm.internal.example/` with `--ignore-scripts` and no provenance, and cleans temp files in `finally` plus an `always()` workflow step.
      - Supports local smoke tests via `NPM_TAG=internal-smoke` (`^[a-z][a-z0-9-]*$`).
 - Both jobs can be retried independently. Licenses preserved and verified in the tarball: `LICENSE` (MIT), `dist/vendor/wasmer-sdk/LICENSE` (Modified MIT), `dist/assets/NOTICE.md`, and `dist/assets/licenses/*`.
 
 ### Trade-offs (Why A over B)
 
-- **Single verified Linux tarball published to both registries vs. rebuilding per registry**: Guarantees byte-identical artifacts and matching SHA-512 integrity across public npm and `npm.sea.com` (the package has no native binary matrix).
+- **Single verified Linux tarball published to both registries vs. rebuilding per registry**: Guarantees byte-identical artifacts and matching SHA-512 integrity across public npm and `private npm registry` (the package has no native binary matrix).
 - **Idempotent skip on identical integrity, hard fail on mismatch vs. `--force` or blind failure**: Makes GitHub Actions job reruns safe when one registry succeeded and the other failed, while preventing silent artifact drift.
 
 ### `[Workaround]` Toolchain Constraints

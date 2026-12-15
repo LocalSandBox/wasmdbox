@@ -27,12 +27,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Link fd -> fdfind for ergonomics
 RUN [ -x /usr/bin/fdfind ] && ln -sf /usr/bin/fdfind /usr/local/bin/fd || true
 
-# Unkernel apt defaults and login-shell PATH preserving /opt/seawork/bin & /opt/packs/bin
+# Unkernel apt defaults and login-shell PATH preserving /opt/wasmdbox/bin & /opt/packs/bin
 RUN printf 'APT::Install-Recommends "false";\nAcquire::PDiffs "false";\nDpkg::Use-Pty "false";\n' \
     > /etc/apt/apt.conf.d/90kw \
-    && printf 'if [ "$(id -u)" -eq 0 ]; then\n  export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\nelse\n  export PATH="/opt/seawork/bin:/opt/packs/bin:${HOME:-/home/user}/.local/bin:/usr/local/bin:/usr/bin:/bin"\nfi\n' \
-    > /etc/profile.d/seawork-path.sh \
-    && chmod 0644 /etc/profile.d/seawork-path.sh
+    && printf 'if [ "$(id -u)" -eq 0 ]; then\n  export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\nelse\n  export PATH="/opt/wasmdbox/bin:/opt/packs/bin:${HOME:-/home/user}/.local/bin:/usr/local/bin:/usr/bin:/bin"\nfi\n' \
+    > /etc/profile.d/wasmdbox-path.sh \
+    && chmod 0644 /etc/profile.d/wasmdbox-path.sh
 
 # Create unprivileged user (uid 1000, NO passwordless sudo)
 RUN groupadd -g 1000 user \
@@ -51,9 +51,9 @@ COPY poweroff /usr/local/sbin/poweroff
 RUN chmod 0700 /usr/libexec/wasmdbox-enter \
     && chmod 0755 /usr/local/sbin/kw-init /usr/local/sbin/poweroff \
     && ln -sf /usr/local/sbin/kw-init /sbin/init \
-    && mkdir -p /mnt/seawork /opt/seawork /opt/packs/bin /run/wasmdbox/ca /run/wasmdbox/jobs /run/wasmdbox/roots /run/wasmdbox/pack-src \
-    && printf 'seaworkdebian\n' > /usr/lib/kw-distro \
-    && printf 'seawork-debian-13-base-abi1\n' > /usr/lib/kw-image
+    && mkdir -p /mnt/wasmdbox /opt/wasmdbox /opt/packs/bin /run/wasmdbox/ca /run/wasmdbox/jobs /run/wasmdbox/roots /run/wasmdbox/pack-src \
+    && printf 'wasmdboxdebian\n' > /usr/lib/kw-distro \
+    && printf 'wasmdbox-debian-13-base-abi1\n' > /usr/lib/kw-image
 
 FROM --platform=linux/arm64 debian:trixie-slim AS packager
 RUN apt-get update && apt-get install -y --no-install-recommends erofs-utils e2fsprogs python3 \
@@ -62,7 +62,7 @@ COPY --from=rootfs / /rootfs
 COPY pack-kwsparse.py /usr/local/bin/pack-kwsparse.py
 RUN rm -rf /rootfs/.dockerenv /rootfs/dev/* /rootfs/proc/* /rootfs/sys/* /rootfs/tmp/* /rootfs/run/* \
     && printf '127.0.0.1\tlocalhost\n' > /rootfs/etc/hosts \
-    && mkdir -p /rootfs/mnt/seawork /rootfs/opt/seawork /rootfs/opt/packs/bin /rootfs/run/wasmdbox/ca /rootfs/run/wasmdbox/pack-src /out \
+    && mkdir -p /rootfs/mnt/wasmdbox /rootfs/opt/wasmdbox /rootfs/opt/packs/bin /rootfs/run/wasmdbox/ca /rootfs/run/wasmdbox/pack-src /out \
     && mkfs.erofs -L kwroot -zlz4hc -T 0 /out/base-debian.erofs /rootfs \
     && truncate -s 32G /out/kwdata-32g.ext4 \
     && mke2fs -t ext4 -L kwdata -F -q -m 0 -E lazy_itable_init=1,lazy_journal_init=1 -O ^metadata_csum_seed /out/kwdata-32g.ext4 \
