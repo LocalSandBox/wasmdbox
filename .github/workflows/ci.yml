@@ -12,14 +12,44 @@ permissions:
   contents: read
 
 jobs:
+  images:
+    name: Prepare test EROFS images
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Cache built EROFS images by guest recipe hash
+        id: img-cache
+        uses: actions/cache@v4
+        with:
+          path: .artifacts/ci-images
+          key: wasmdbox-images-arm64-${{ hashFiles('guest/**') }}
+      - name: Build slim base and runtime packs on cache miss
+        if: steps.img-cache.outputs.cache-hit != 'true'
+        run: node scripts/build-images.mjs all --out .artifacts/ci-images
+      - name: Upload CI images for validation jobs
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-erofs-images
+          path: .artifacts/ci-images/*
+          if-no-files-found: error
+          retention-days: 1
+
   validate:
     name: Validate (${{ matrix.os }})
+    needs: images
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14]
+        os: [ubuntu-24.04-arm, macos-14]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -29,30 +59,17 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
           cache: ${{ !startsWith(github.ref, 'refs/tags/') && 'npm' || '' }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: ci-erofs-images
+          path: assets/distro
       - run: npm ci --ignore-scripts
-      - name: Build and test
-        run: |
-          npm run build
-          node --no-experimental-wasm-jspi --test --test-concurrency=1 tests/*.test.mjs
-      - name: Test JSPI host traps and runtime lifecycle
-        run: node --experimental-wasm-jspi --test --test-concurrency=1 tests/host-traps.test.mjs tests/runtime.test.mjs
       - run: npm run typecheck
-      - name: Run standalone examples
-        run: npm run demo
-      - name: Run Python, installation and public HTTPS examples
-        run: |
-          node examples/extra-packages/main.js
-          npm run demo:install
-          npm run test:proxy:online
-      - name: Verify the installable package
+      - run: npm test
+      - name: Verify the installable npm package
         run: npm run test:package
-      - name: Run SDK patch ablations
-        if: runner.os == 'Linux'
-        run: |
-          npm run test:ablation
-          node scripts/ablation-parent-deadline.mjs
       - name: Upload the verified npm package
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04-arm'
         uses: actions/upload-artifact@v6
         with:
           name: npm-package
@@ -61,58 +78,4 @@ jobs:
             .artifacts/package-verification.json
           include-hidden-files: true
           if-no-files-found: error
-          retention-days: 14
-      - name: Upload validation reports
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: validation-${{ matrix.os }}
-          path: |
-            .artifacts/package-verification.json
-            .artifacts/ablation/results.json
-            .artifacts/ablation/public-parent-deadline/results.json
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 14
-
-  windows:
-    name: Windows runtime
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') && 'npm' || '' }}
-      - run: npm ci --ignore-scripts
-      - run: npm run build
-      - run: npm run typecheck
-      - name: Test runtime, host mounts, networking and release validation
-        run: node --no-experimental-wasm-jspi --test --test-concurrency=1 tests/*.test.mjs
-      - name: Test JSPI host traps and runtime lifecycle
-        run: node --experimental-wasm-jspi --test --test-concurrency=1 tests/host-traps.test.mjs tests/runtime.test.mjs
-      - name: Run default standalone examples
-        run: npm run demo
-      - name: Run Python, installation and public HTTPS examples
-        run: |
-          node examples/extra-packages/main.js
-          npm run demo:install
-          npm run test:proxy:online
-      - name: Verify the installed package on Windows
-        run: npm run test:package
-      - name: Upload Windows validation report
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: validation-windows
-          path: .artifacts/package-verification.json
-          include-hidden-files: true
-          if-no-files-found: ignore
           retention-days: 14

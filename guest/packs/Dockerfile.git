@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+# Independent relocatable Git EROFS pack compiled with NO_PERL=1 (drops 59 MiB Perl dependency!).
+
+FROM --platform=linux/arm64 debian:trixie-slim AS builder
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive
+ARG GIT_VERSION=2.49.0
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl make gcc libc6-dev \
+    libcurl4-openssl-dev libexpat1-dev zlib1g-dev libssl-dev erofs-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL "https://github.com/git/git/archive/refs/tags/v${GIT_VERSION}.tar.gz" \
+    | tar -xzf - -C /tmp \
+    && cd "/tmp/git-${GIT_VERSION}" \
+    && make -j"$(nproc)" \
+       prefix=/pack \
+       NO_PERL=1 NO_TCLTK=1 NO_GETTEXT=1 NO_PYTHON=1 \
+       RUNTIME_PREFIX=1 \
+       CFLAGS="-O2" \
+       install \
+    && (strip /pack/bin/git /pack/libexec/git-core/git-remote-http /pack/libexec/git-core/git-http-fetch /pack/libexec/git-core/git-http-push 2>/dev/null || true) \
+    && rm -rf /pack/share/man /pack/share/doc /pack/bin/git-cvsserver /pack/bin/git-shell "/tmp/git-${GIT_VERSION}"
+
+# Relocatable wrapper ensuring GIT_EXEC_PATH and GIT_TEMPLATE_DIR resolve relative to pack mount
+# (keep binary name "git", not "git-*", because git dispatches "git-<cmd>" via argv[0])
+RUN test -x /pack/libexec/git-core/git \
+    && rm -f /pack/bin/git \
+    && printf '#!/bin/sh\nPACK_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"\nexport GIT_EXEC_PATH="${GIT_EXEC_PATH:-$PACK_DIR/libexec/git-core}"\nexport GIT_TEMPLATE_DIR="${GIT_TEMPLATE_DIR:-$PACK_DIR/share/git-core/templates}"\nexec "$PACK_DIR/libexec/git-core/git" "$@"\n' > /pack/bin/git \
+    && chmod 0755 /pack/bin/git
+
+RUN printf '{"schemaVersion":1,"name":"git","version":"%s","commands":["git"]}\n' "${GIT_VERSION}" > /pack/pack.json \
+    && mkdir -p /out \
+    && mkfs.erofs -L pack:git -zlz4hc -T 0 --all-root /out/pack-git.erofs /pack

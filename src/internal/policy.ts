@@ -4,6 +4,7 @@ import { domainToASCII } from 'node:url';
 export interface PolicyOptions {
   allow?: readonly string[];
   deny?: readonly string[];
+  allowPrivate?: boolean;
 }
 
 export interface ResolvedAddress {
@@ -13,25 +14,80 @@ export interface ResolvedAddress {
 
 type Matcher = (host: string) => boolean;
 
-export function createPolicy({ allow, deny = [] }: PolicyOptions = {}) {
+const DEFAULT_PRIVATE_CIDRS = [
+  '0.0.0.0/8',
+  '10.0.0.0/8',
+  '100.64.0.0/10',
+  '127.0.0.0/8',
+  '169.254.0.0/16',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  '224.0.0.0/4',
+  '240.0.0.0/4',
+  '::/128',
+  '::1/128',
+  'fc00::/7',
+  'fe80::/10',
+  'ff00::/8',
+] as const;
+
+const defaultPrivateMatchers = DEFAULT_PRIVATE_CIDRS.map(compile);
+
+function isIpOrCidrPattern(pattern: string): boolean {
+  if (pattern === '*') return false;
+  const [address] = pattern.split('/');
+  return net.isIP(address) !== 0;
+}
+
+export function createPolicy({ allow, deny = [], allowPrivate = false }: PolicyOptions = {}) {
   const allowed = allow?.map(compile);
+  const allowedIpMatchers = allow?.filter(isIpOrCidrPattern).map(compile) ?? [];
   const denied = deny.map(compile);
   const active = allowed !== undefined || denied.length > 0;
-  const matches = (rules: readonly Matcher[] | undefined, host: string) => rules?.some(rule => rule(host)) ?? false;
+  // When allow is present and contains NO IP/CIDR rules (only domain/wildcard patterns),
+  // we can reject non-matching domains BEFORE calling host dns.lookup() to prevent DNS exfiltration.
+  const canPrecheckDomainAllow =
+    allowed !== undefined && allow !== undefined && !allow.some(isIpOrCidrPattern);
+  const matches = (rules: readonly Matcher[] | undefined, host: string) =>
+    rules?.some(rule => rule(host)) ?? false;
+
+  const isPrivateBlocked = (ip: string) =>
+    !allowPrivate && matches(defaultPrivateMatchers, ip) && !matches(allowedIpMatchers, ip);
+
   const checkHost = (host: string) => {
     if (matches(denied, host)) throw deniedError();
-    if (net.isIP(host) && active && !matches(allowed, host)) throw deniedError();
+    if (net.isIP(host)) {
+      if (isPrivateBlocked(host)) throw deniedError();
+      if (active && !matches(allowed, host)) throw deniedError();
+    }
   };
+
+  const checkDomainBeforeDns = (host: string) => {
+    checkHost(host);
+    if (!net.isIP(host) && canPrecheckDomainAllow && !matches(allowed, host)) {
+      throw deniedError();
+    }
+  };
+
   return {
     checkHost,
-    select(host: string, addresses: readonly { address: string }[]): ResolvedAddress[] {
+    checkDomainBeforeDns,
+    select(
+      host: string,
+      addresses: readonly { address: string }[],
+      options?: { isDnsOverride?: boolean },
+    ): ResolvedAddress[] {
       checkHost(host);
+      const skipDefaultPrivate = options?.isDnsOverride === true;
       const candidates = addresses.map(({ address }): ResolvedAddress => {
         if (!net.isIP(address)) throw new TypeError('Resolver must return IP addresses');
         address = normalizeHost(address);
         return { address, family: net.isIP(address) as 4 | 6 };
-      }).filter(({ address }) => !matches(denied, address)
-        && (allowed === undefined || matches(allowed, host) || matches(allowed, address)));
+      }).filter(({ address }) =>
+        !matches(denied, address)
+        && (skipDefaultPrivate || !isPrivateBlocked(address))
+        && (allowed === undefined || matches(allowed, host) || matches(allowed, address)),
+      );
       if (!candidates.length) throw deniedError();
       return candidates;
     },
@@ -77,5 +133,5 @@ function compile(pattern: string): Matcher {
 }
 
 function deniedError(): Error {
-  return Object.assign(new Error('Proxy policy denied target'), { code: 'EPERM' });
+  return Object.assign(new Error('Network policy denied host'), { code: 'EPERM' });
 }
