@@ -1,8 +1,10 @@
 import * as fs from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
-import { dirname } from 'node:path';
-import { createImageFromKwsparse } from 'unkernel/node';
+import { dirname, resolve } from 'node:path';
+import { createImageFromKwsparse, openDisk, type BlockDevice } from 'unkernel/node';
 import { MachineError } from '../errors.js';
+import type { MachineDataDiskOptions } from '../types.js';
+import { BUNDLED_KWDATA_TEMPLATE, readBundledKwdataSha256, verifyFileSha256 } from './distro-assets.js';
 
 export interface DiskLock {
   readonly path: string;
@@ -11,7 +13,7 @@ export interface DiskLock {
 
 /**
  * Acquire a cross-process exclusive advisory lock for a persistent data disk.
- * Uses an atomically created sidecar lock file (O_CREAT|O_EXCL) with PID liveness verification.
+ * Uses an atomically created sidecar lock file (`O_CREAT | O_EXCL`) with PID liveness verification.
  */
 export function acquireDiskLock(diskPath: string): DiskLock {
   const lockPath = `${diskPath}.lock`;
@@ -79,7 +81,7 @@ export function acquireDiskLock(diskPath: string): DiskLock {
 
 /**
  * Materialize a 32 GiB sparse ext4 host file from a gzipped KWSPARS1 template
- * in <20 ms via unkernel's native createImageFromKwsparse(), using atomic rename.
+ * in <20 ms via unkernel's native `createImageFromKwsparse()`, using atomic rename.
  */
 export async function ensureSparseDataDisk(diskPath: string, templateGzPath: string): Promise<void> {
   if (fs.existsSync(diskPath)) return;
@@ -91,6 +93,33 @@ export async function ensureSparseDataDisk(diskPath: string, templateGzPath: str
     await rename(tempPath, diskPath);
   } catch (error) {
     await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+/**
+ * Lock, initialize from verified `KWSPARS1` template if absent, and open the persistent data disk.
+ */
+export async function openPreparedDataDisk(
+  dataDisk: MachineDataDiskOptions,
+): Promise<{ dataDiskPath: string; diskLock: DiskLock; disk: BlockDevice }> {
+  const dataDiskPath = resolve(dataDisk.path);
+  const diskLock = acquireDiskLock(dataDiskPath);
+  try {
+    if (!fs.existsSync(dataDiskPath)) {
+      const templatePath = dataDisk.templatePath ? resolve(dataDisk.templatePath) : BUNDLED_KWDATA_TEMPLATE;
+      if (!fs.existsSync(templatePath)) {
+        throw new MachineError('BOOT_FAILED', `Missing kwdata sparse template: ${templatePath}`);
+      }
+      if (!dataDisk.templatePath) {
+        await verifyFileSha256(templatePath, readBundledKwdataSha256(), 'Data disk template');
+      }
+      await ensureSparseDataDisk(dataDiskPath, templatePath);
+    }
+    const disk = await openDisk(dataDiskPath);
+    return { dataDiskPath, diskLock, disk };
+  } catch (error) {
+    diskLock.release();
     throw error;
   }
 }

@@ -3,6 +3,7 @@ export { MachineError, CommandError } from './errors.js';
 export type { MachineErrorCode, CommandErrorCode } from './errors.js';
 export type {
   BundledDistroInfo,
+  MachineState,
   MachineOptions,
   MachineImageOptions,
   MachineDataDiskOptions,

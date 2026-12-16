@@ -28,8 +28,6 @@
     "dist",
     "assets/distro-manifest.json",
     "assets/distro/kwdata-32g.kwsparse.gz",
-    "assets/NOTICE.md",
-    "docs",
     "README.md"
   ],
   "engines": {
@@ -38,7 +36,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "prepack": "npm run build",
-    "distro:build": "node scripts/build-distro.mjs",
+    "demo": "node examples/run-all.js",
     "images:build": "node scripts/build-images.mjs",
     "images:merge": "node scripts/merge-erofs.mjs",
     "typecheck": "tsc --noEmit",

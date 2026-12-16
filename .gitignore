@@ -1,5 +1,4 @@
 node_modules/
-.wasmer/
 .env
 .env.*
 !.env.example

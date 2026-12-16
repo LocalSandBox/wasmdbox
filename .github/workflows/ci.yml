@@ -29,7 +29,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .artifacts/ci-images
-          key: wasmdbox-images-arm64-${{ hashFiles('guest/**') }}
+          key: wasmdbox-images-arm64-${{ hashFiles('guest/**', 'scripts/build-images.mjs') }}
       - name: Build slim base and runtime packs on cache miss
         if: steps.img-cache.outputs.cache-hit != 'true'
         run: node scripts/build-images.mjs all --out .artifacts/ci-images
@@ -66,6 +66,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
+      - name: Run standalone examples
+        run: npm run demo
       - name: Verify the installable npm package
         run: npm run test:package
       - name: Upload the verified npm package

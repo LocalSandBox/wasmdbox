@@ -47,7 +47,7 @@ await machine.close();
   - `CLONE_NEWNS` + `pivot_root` exposes only explicitly mounted `roots` plus private `/tmp`, `/var/tmp`, and `/dev/shm`.
   - Unprivileged uid/gid 1000 + `PR_SET_NO_NEW_PRIVS` + 10-instruction `seccomp-BPF` blocking `AF_VSOCK` prevents direct access to host 9p/kwtty sockets.
   - Per-run cgroup v2 (`memory.max`, `pids.max`) + fail-closed `cgroup.kill` barrier before stdout drain guarantees orphaned descendants are dead before `exec()` resolves.
-  - `isolateNetwork: true` uses 2-step `CLONE_NEWNET` (`child_ns_mode=local`) to block both IP networking and `AF_VSOCK` (used by `local-javascript`).
+  - `isolateNetwork: true` uses 2-step `CLONE_NEWNET` (`child_ns_mode=local`) to block both IP networking and `AF_VSOCK` for zero-network code execution.
 - **Guarded Host Mounts & Cache Coherence**: `GuardedHostFs` enforces read-only mounts, case/Unicode-normalized `denyWritePaths`, symlink/hardlink rejection, and Windows reserved-name checks. Call `machine.bumpRootGeneration(hostPath)` after host mutations to bypass 9p's 1-second metadata cache.
 - **Fail-Closed L4/MITM Networking & Dynamic Credential Leases**:
   - Blocks loopback, link-local, RFC1918, CGNAT, and multicast IPs by default unless `allowPrivate: true` or explicit CIDR/DNS override is configured.
@@ -63,5 +63,6 @@ npm run images:build -- all
 npm run typecheck
 npm run build
 npm test
+npm run demo
 npm run test:package
 ```

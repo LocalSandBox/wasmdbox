@@ -30,9 +30,35 @@ export type CommandErrorCode =
   | 'COMMAND_NOT_FOUND'
   | 'STDIN_FAILED';
 
+export function commandErrorMessage(code: CommandErrorCode): string {
+  switch (code) {
+    case 'TIMEOUT':
+      return 'Command timed out';
+    case 'ABORTED':
+      return 'Command was cancelled';
+    case 'KILLED':
+      return 'Command was terminated';
+    case 'NON_ZERO_EXIT':
+      return 'Command exited with a nonzero status';
+    case 'TERMINATION_FAILED':
+      return 'Command process tree termination could not be confirmed';
+    case 'COMMAND_NOT_FOUND':
+      return 'Command not found';
+    case 'STDIN_FAILED':
+      return 'Cannot write to command stdin';
+  }
+}
+
 export class CommandError extends Error {
   override readonly name = 'CommandError';
-  constructor(readonly code: CommandErrorCode, message: string, readonly result?: CommandResult) {
+  readonly result?: CommandResult;
+
+  constructor(code: CommandErrorCode, messageOrResult?: string | CommandResult, maybeResult?: CommandResult) {
+    const message = typeof messageOrResult === 'string' ? messageOrResult : commandErrorMessage(code);
     super(message);
+    this.code = code;
+    this.result = typeof messageOrResult === 'object' ? messageOrResult : maybeResult;
   }
+
+  readonly code: CommandErrorCode;
 }

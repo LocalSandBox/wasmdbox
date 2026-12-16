@@ -52,7 +52,7 @@ interface GuardedHandle {
  * - root dev+ino+realpath identity verification (rejects replaced mount roots)
  * - host-enforced readOnly & case-folded denyWritePaths across open/create/mkdir/remove/rename/setattr
  * - rejects symlinks, hard-linked files, special files, Win32 reserved names/ADS/trailing spaces
- * - tracks in-flight mutations and acceptingWrites barrier for clean WorkspaceMutationCoordinator release
+ * - tracks in-flight mutations and acceptingWrites barrier for clean mount retirement and VM shutdown
  */
 export class GuardedHostFs implements Fs {
   readonly #root: string;
@@ -208,7 +208,7 @@ export class GuardedHostFs implements Fs {
     this.#checkRegular(stats);
     const isDir = stats.isDirectory();
     const rawMode = Number(stats.mode) & 0o777;
-    const mode = this.#windows ? (isDir ? 0o755 : 0o755) : rawMode;
+    const mode = this.#windows ? 0o755 : rawMode;
     return {
       type: isDir ? 'dir' : 'file',
       mode,

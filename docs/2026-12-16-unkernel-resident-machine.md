@@ -16,10 +16,10 @@
 - **Why in One Line**: `[Owner Call]` (product owner during architecture alignment) — A single resident Linux VM paradigm eliminates WASIX compatibility hacks and unifies Bash, tool CLIs, and isolated JavaScript on one kernel: `"Refactor in one go and stop providing ephemeral one-shot execution commands."`
 - **Expected Payoff & Cost**:
   - *Benefit*: ~50 ms warm command latency, real Debian 13 + Node 24 + Python 3.13 + `uv` + `git`, persistent user packages across chats, and zero Wasmer/WEBC patches.
-  - *Cost / Non-goal*: Breaking major version (`2.0.0`); callers must adapt from `Sandbox.create()` to `LinuxMachine.boot()` and from WEBC `extraPkgs` to read-only EROFS tool disks (`readonlyDisks`).
+  - *Cost / Non-goal*: Breaking major version (`2.0.0`); callers must adapt from `Sandbox.create()` to `LinuxMachine.boot()` and from WEBC `extraPkgs` to read-only EROFS tool packs (`packs`).
 - **Example (Timeline Scenario)**:
-  - `T0`: Desktop starts and calls `LinuxMachine.boot({ dataDisk: { path: '<userData>/linux-vm/kwdata.img' }, readonlyDisks: [{ path: 'wasmdbox-clis.erofs' }] })`.
-  - `T1 (0.6–3.6 s)`: Debian 13 arm64 boots inline SMP (`worker: false`, 2–4 vCPUs, zram enabled) and mounts `/home/user` from `/data/home/user` and `/opt/wasmdbox` from `wasmdboxtools`.
+  - `T0`: Host starts and calls `LinuxMachine.boot({ image: { distroPath: 'base-debian.erofs' }, dataDisk: { path: '<appData>/linux-vm/kwdata.img' }, packs: [{ name: 'node24', path: 'pack-node24.erofs' }, { name: 'python313-uv', path: 'pack-python313-uv.erofs' }] })`.
+  - `T1 (0.6–3.6 s)`: Debian 13 arm64 boots inline SMP (`worker: false`, 2–4 vCPUs, zram enabled), mounts `/home/user` from `/data/home/user`, and loop-mounts the requested tool packs.
   - `T2`: Chat A runs `pip install pandas` and reads `/workspace/report.csv` (53–225 ms per exec).
   - `T3`: Chat B opens an hour later and runs `python3 -c 'import pandas'` immediately with its own isolated `/workspace` mount and zero re-installation.
 
@@ -72,3 +72,16 @@
 - **Example (Timeline Scenario)**:
   - **Normal flow**: Guest runs `python3 -c 'urllib.request.urlopen("https://api.example.com")'` with a leased token -> MITM presents ECDSA leaf with matching AKI -> Python 3.13 verifies chain strictly -> placeholder is replaced on the wire -> lease revokes immediately on TTL or exit.
   - **Edge-case flow**: Guest runs `bash -c 'sleep 300 & echo done'` -> root `bash` exits -> `sub.ended` fires -> host immediately runs `wasmdbox-enter --cleanup <runId>` -> kernel `cgroup.kill` terminates `sleep 300` -> stdout closes EOF -> `exec()` resolves in <100 ms instead of hanging 300 s.
+
+### Slim Base EROFS, Loop-Mounted Modular Packs with `overlayfs` Logical Merging, and Pure-JS npm Packaging [Interface Change, Implicit Condition]
+
+- **Problem**: (1) Baking Node 24, Python 3.13, `uv`, `git`, and optional CLIs into one monolithic 199 MiB EROFS image bloated Git/npm artifacts and forced full rebuilds for any single tool update; (2) mounting each independent `.erofs` pack via `kwblk` hits `unkernel`'s 16-disk block-device limit; (3) physically merging downloaded `.erofs` packs on consumer hosts requires `mkfs.erofs`, which is unavailable natively on macOS and Windows.
+- **Decision**: Chose to split guest artifacts into a 62 MiB slim Debian 13 base image (`base-debian.erofs`) plus independent relocatable `.erofs` packs (`pack-node24.erofs`, `pack-python313-uv.erofs`, `pack-git.erofs`, and external CLI packs) published via GitHub Releases (excluding all `.erofs` binaries from Git and the ~112 KiB npm tarball), expose each `.erofs` file to the VM via `ReadOnlyFileFs` + `mount -t erofs -o loop,ro`, and merge packs sharing `overlayTarget` (e.g. `'/opt/wasmdbox'`) inside the guest kernel via read-only Linux `overlayfs` (`1` pack -> read-only `--bind`, `>= 2` packs -> `mount -t overlay -o ro,lowerdir=...`); rejected shipping `.erofs` files in npm, attaching packs as `kwblk` block devices, or requiring host-side `erofs-utils` on macOS/Windows.
+- **Why in One Line**: `[Owner Call]` & `[Trade-off]` (product owner + live `unkernel` kernel verification) — Building and caching packs independently in GitHub Actions while logically merging them inside the guest kernel via `loop` + `overlayfs` gives zero-recompression cross-platform composition without touching Git or npm size limits: `"Build them as multiple separate images, and merge them into a single directory after downloading."`
+- **Expected Payoff & Cost**:
+  - *Benefit*: ~112 KiB pure-JS npm package, independent per-pack CI builds and SHA-256 caching, unlimited pack count beyond the 16-disk `kwblk` cap, hot `mountPack()` / `unmountPack()` without rebooting, and zero host `erofs-utils` dependency on macOS/Windows.
+  - *Cost / Non-goal*: Consumers or host application bundlers must download/stage `base-debian.erofs` and desired `pack-*.erofs` files from GitHub Releases alongside the npm SDK.
+- **Example (Timeline Scenario)**:
+  - `T0 (CI Build)`: `.github/workflows/build-images.yml` builds `base-debian.erofs` (62.1 MiB) and `pack-{node24,python313-uv,git}.erofs` in parallel on `ubuntu-24.04-arm` and publishes them to GitHub Releases; `ci.yml` caches them by `hashFiles('guest/**')` and runs `typecheck`, `test`, all 26 standalone `examples/` (`npm run demo`), and `test:package` across `ubuntu-24.04-arm` and `macos-15`.
+  - `T1 (Host Boot on macOS/Windows)`: Host boots `LinuxMachine.boot({ image: { distroPath: 'base-debian.erofs' }, packs: [{ name: 'node24', path: 'pack-node24.erofs' }, { name: 'cli-a', path: 'pack-a.erofs', overlayTarget: '/opt/wasmdbox' }, { name: 'cli-b', path: 'pack-b.erofs', overlayTarget: '/opt/wasmdbox' }] })`.
+  - `T2 (Guest Kernel Mount)`: `LinuxMachine` mounts `pack-node24.erofs` via `loop,ro` at `/opt/packs/node24` (linking `/opt/packs/bin/node`), loop-mounts `pack-a` and `pack-b` under `/run/wasmdbox/pack-mnt/*`, and executes a single read-only `overlayfs` mount onto `/opt/wasmdbox` in <40 ms with zero host extraction.

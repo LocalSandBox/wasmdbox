@@ -58,7 +58,11 @@ export interface BundledDistroInfo {
 }
 
 export interface MachineImageOptions {
-  /** Path to the Debian arm64 erofs base distro image. Defaults to the bundled wasmdbox-debian.erofs. */
+  /**
+   * Path to the Debian 13 arm64 EROFS base distro image (`base-debian.erofs`).
+   * Because published npm tarballs exclude `.erofs` binaries, external consumers should stage
+   * `base-debian.erofs` from GitHub Releases and pass its local path here.
+   */
   distroPath?: string;
   /** Optional SHA-256 hex digest to verify before booting. */
   sha256?: string;
@@ -87,9 +91,9 @@ export interface MachineOptions {
   dataDisk?: MachineDataDiskOptions;
   readonlyDisks?: readonly ReadonlyDiskMount[];
   /**
-   * Independent read-only EROFS tool packs mounted via loop devices at /opt/packs/<name>
-   * (with bin/* linked into /opt/packs/bin). Unlike readonlyDisks, packs are not bounded
-   * by the 16-disk kwblk limit and additional packs can be hot-mounted at runtime via mountPack().
+   * Independent read-only EROFS tool packs mounted via loop devices at `/opt/packs/<name>`
+   * (or merged into `overlayTarget` via read-only Linux `overlayfs`). Not bounded by the 16-disk
+   * `kwblk` limit, and additional packs can be hot-mounted at runtime via `mountPack()`.
    */
   packs?: readonly ToolPackMount[];
   network?: false | NetworkOptions;
@@ -114,40 +118,40 @@ export interface CommandOptions {
   cwd?: string;
   env?: Readonly<Record<string, string>>;
   /**
-   * Per-execution virtual root mounts (e.g. { '/workspace': { hostPath, readOnly: false, denyWritePaths: ['.protected'] } }).
-   * Omitted virtual paths do not exist in the pivoted root (ENOENT).
+   * Per-execution virtual root mounts (e.g. `{ '/workspace': { hostPath, readOnly: false, denyWritePaths: ['.protected'] } }`).
+   * Omitted virtual paths do not exist in the pivoted root (`ENOENT`).
    */
   roots?: Readonly<Record<string, HostRootMount>>;
   /**
    * Ephemeral exec-scoped secrets: minted before launch and revoked immediately once the command exits
-   * and its cgroup + 9p write barrier drain.
+   * and its cgroup process tree terminates.
    */
   secrets?: Readonly<Record<string, SecretRuleConfig>>;
   /** Additional pre-granted session/service credential leases. */
   credentialLeases?: readonly CredentialLease[];
   /**
-   * Isolate both IP networking AND host AF_VSOCK (2-step netns with child_ns_mode=local).
-   * Used by local-javascript Code Mode orchestration.
+   * Isolate both IP networking AND host `AF_VSOCK` (2-step netns with `child_ns_mode=local`).
+   * Useful for zero-network sandboxed code runners.
    */
   isolateNetwork?: boolean;
   /**
-   * Mount a fresh empty tmpfs at /home/user instead of exposing persistent /home/user.
-   * Used by local-javascript so isolated scripts cannot read user caches or CLI configs.
+   * Mount a fresh empty tmpfs at `/home/user` instead of exposing persistent `/home/user`.
+   * Useful when isolated scripts must not read user caches or CLI configs.
    */
   isolateHome?: boolean;
   /** Run as root inside the pivoted mount namespace (for explicit apt maintenance). Default: false (uid 1000). */
   privileged?: boolean;
-  /** Share VM /tmp instead of mounting a private per-command tmpfs /tmp. Default: false. */
+  /** Share VM `/tmp` instead of mounting a private per-command tmpfs `/tmp`. Default: false. */
   shareTmp?: boolean;
-  /** Per-command cgroup v2 memory.max cap in bytes. */
+  /** Per-command cgroup v2 `memory.max` cap in bytes. */
   memoryMaxBytes?: number;
-  /** Per-command cgroup v2 pids.max cap. */
+  /** Per-command cgroup v2 `pids.max` cap. */
   pidsMax?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** Maximum captured/delivered bytes per stream. Default: 512 KiB. Set null with rawBinary in spawn(). */
+  /** Maximum captured/delivered bytes per stream. Default: 512 KiB. Set `null` for unbounded output. */
   outputBytes?: number | null;
-  /** Throw CommandError on nonzero exit. Default: false. */
+  /** Throw `CommandError` on nonzero exit. Default: false. */
   check?: boolean;
 }
 
@@ -158,8 +162,8 @@ export interface ExecOptions extends CommandOptions {
 export interface SpawnOptions extends CommandOptions {
   stdin?: 'pipe' | 'closed';
   /**
-   * When true, stdout delivers raw unbounded binary chunks without UTF-8 capture or outputBytes truncation
-   * (intended for framed binary RPC channels such as local-javascript).
+   * When true, stdout delivers raw unbounded binary chunks without UTF-8 capture or `outputBytes` truncation
+   * (intended for framed binary RPC channels over stdio).
    */
   rawBinaryStdout?: boolean;
 }
@@ -182,8 +186,10 @@ export interface MachineProcess {
   kill(): Promise<void>;
 }
 
+export type MachineState = 'booting' | 'ready' | 'draining' | 'closed' | 'failed';
+
 export interface MachineStats {
-  state: 'booting' | 'ready' | 'draining' | 'closed' | 'failed';
+  state: MachineState;
   memoryMiB: number;
   cpus: number;
   activeRuns: number;

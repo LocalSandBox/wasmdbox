@@ -153,3 +153,52 @@ test('ReadOnlyFileFs exposes only the single target file read-only and hides sib
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('CredentialLeaseStore enforces 128-byte placeholders, blocks reserved TLS env vars, and aborts active streams on revoke', async () => {
+  const { createCredentialLeaseStore } = await import('../dist/internal/credential-leases.js');
+  const store = createCredentialLeaseStore();
+
+  assert.throws(() => store.grantCredentials({ SSL_CERT_FILE: { value: 'x', hosts: ['api.example.com'] } }), /TLS/);
+  assert.throws(() => store.grantCredentials({ NODE_OPTIONS: { value: 'x', hosts: ['api.example.com'] } }), /TLS/);
+
+  const lease = store.grantCredentials({ API_KEY: { value: 'real-secret', hosts: ['api.example.com'] } });
+  assert.equal(Buffer.byteLength(lease.env.API_KEY, 'utf8'), SECRET_TOKEN_BYTES);
+  assert.equal(store.activeReplacementsFor('api.example.com', 443).length, 1);
+  assert.equal(store.activeReplacementsFor('other.example.com', 443).length, 0);
+
+  let aborted = 0;
+  store.registerStreamAbort(lease.leaseId, () => { aborted++; });
+  lease.revoke();
+  assert.equal(lease.revoked, true);
+  assert.equal(aborted, 1);
+  assert.equal(store.activeReplacementsFor('api.example.com', 443).length, 0);
+  store.close();
+});
+
+test('virtual root and overlayTarget validators reject reserved, overlapping, or unnormalized paths', async () => {
+  const { validateGuestVirtualRootSet } = await import('../dist/internal/root-mounts.js');
+  const { validateOverlayTarget } = await import('../dist/internal/pack-mounts.js');
+
+  assert.doesNotThrow(() => validateGuestVirtualRootSet(['/workspace', '/app']));
+  assert.throws(() => validateGuestVirtualRootSet(['/etc']), /system directory/);
+  assert.throws(() => validateGuestVirtualRootSet(['/workspace', '/workspace/sub']), /Overlapping/);
+
+  assert.equal(validateOverlayTarget('/opt/wasmdbox'), '/opt/wasmdbox');
+  assert.throws(() => validateOverlayTarget('/opt/packs'), /excluding \/opt\/packs/);
+  assert.throws(() => validateOverlayTarget('/opt/bad:colon'), /Invalid overlayTarget/);
+});
+
+test('prepareLargeArgvJob stages >8 KiB shell scripts into MemoryFs and preserves short commands inline', async () => {
+  const { MemoryFs } = await import('unkernel/node');
+  const { prepareLargeArgvJob } = await import('../dist/internal/process-io.js');
+  const jobsFs = new MemoryFs();
+
+  const small = prepareLargeArgvJob(jobsFs, 'run1', ['bash', '-lc', 'echo hi']);
+  assert.equal(small.jobFileName, undefined);
+  assert.deepEqual(small.effectiveArgv, ['bash', '-lc', 'echo hi']);
+
+  const bigScript = 'echo ' + 'a'.repeat(9000);
+  const big = prepareLargeArgvJob(jobsFs, 'run2', ['/usr/bin/bash', '-lc', bigScript]);
+  assert.equal(big.jobFileName, '/run2.sh');
+  assert.deepEqual(big.effectiveArgv, ['/usr/bin/bash', '-l', '/run/wasmdbox/job']);
+});

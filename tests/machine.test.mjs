@@ -12,17 +12,12 @@ import selfsigned from 'selfsigned';
 import { LinuxMachine, MachineError } from '../dist/index.js';
 
 const ROOT_DIR = fileURLToPath(new URL('../', import.meta.url));
-const BASE_DISTRO_PATH = join(ROOT_DIR, 'assets/distro/base-debian.erofs');
-const LEGACY_DISTRO_PATH = join(ROOT_DIR, 'assets/distro/wasmdbox-debian.erofs');
-const USE_SPLIT_IMAGES = fs.existsSync(BASE_DISTRO_PATH);
-const DISTRO_PATH = USE_SPLIT_IMAGES ? BASE_DISTRO_PATH : LEGACY_DISTRO_PATH;
-const SPLIT_PACKS = USE_SPLIT_IMAGES
-  ? [
-      { name: 'node24', path: join(ROOT_DIR, 'assets/distro/pack-node24.erofs') },
-      { name: 'python313-uv', path: join(ROOT_DIR, 'assets/distro/pack-python313-uv.erofs') },
-      { name: 'git', path: join(ROOT_DIR, 'assets/distro/pack-git.erofs') },
-    ].filter(p => fs.existsSync(p.path))
-  : [];
+const DISTRO_PATH = join(ROOT_DIR, 'assets/distro/base-debian.erofs');
+const SPLIT_PACKS = [
+  { name: 'node24', path: join(ROOT_DIR, 'assets/distro/pack-node24.erofs') },
+  { name: 'python313-uv', path: join(ROOT_DIR, 'assets/distro/pack-python313-uv.erofs') },
+  { name: 'git', path: join(ROOT_DIR, 'assets/distro/pack-git.erofs') },
+].filter(p => fs.existsSync(p.path));
 
 async function startTestHttpsServer() {
   const cert = await selfsigned.generate(
@@ -441,52 +436,50 @@ s.listen(18080, '127.0.0.1', () => console.log('READY'));
     });
 
     await t.test('Tool packs: hot mountPack(), unmountPack(), SHA-256 rejection, and /run/wasmdbox/pack-src hidden', async () => {
-      if (USE_SPLIT_IMAGES) {
-        const gitPack = join(ROOT_DIR, 'assets/distro/pack-git.erofs');
-        assert.ok(machine.mountedPacks().includes('git'));
-        await machine.unmountPack('git');
-        assert.ok(!machine.mountedPacks().includes('git'));
-        const missing = await bash('command -v git || echo GIT_UNMOUNTED');
-        assert.match(missing.stdout, /GIT_UNMOUNTED/);
+      const gitPack = join(ROOT_DIR, 'assets/distro/pack-git.erofs');
+      assert.ok(machine.mountedPacks().includes('git'));
+      await machine.unmountPack('git');
+      assert.ok(!machine.mountedPacks().includes('git'));
+      const missing = await bash('command -v git || echo GIT_UNMOUNTED');
+      assert.match(missing.stdout, /GIT_UNMOUNTED/);
 
-        // SHA-256 mismatch must fail closed
-        await assert.rejects(
-          () => machine.mountPack({ name: 'git', path: gitPack, sha256: '0'.repeat(64) }),
-          err => err instanceof MachineError && err.code === 'IMAGE_INVALID',
-        );
+      // SHA-256 mismatch must fail closed
+      await assert.rejects(
+        () => machine.mountPack({ name: 'git', path: gitPack, sha256: '0'.repeat(64) }),
+        err => err instanceof MachineError && err.code === 'IMAGE_INVALID',
+      );
 
-        // Hot-mount pack back at runtime without rebooting VM
-        await machine.mountPack({ name: 'git', path: gitPack });
-        assert.ok(machine.mountedPacks().includes('git'));
-        const restored = await bash('git --version && ls /run/wasmdbox/pack-src 2>/dev/null || echo PACK_SRC_HIDDEN');
-        assert.equal(restored.exitCode, 0, restored.stderr);
-        assert.match(restored.stdout, /git version/);
-        assert.match(restored.stdout, /PACK_SRC_HIDDEN/);
+      // Hot-mount pack back at runtime without rebooting VM
+      await machine.mountPack({ name: 'git', path: gitPack });
+      assert.ok(machine.mountedPacks().includes('git'));
+      const restored = await bash('git --version && ls /run/wasmdbox/pack-src 2>/dev/null || echo PACK_SRC_HIDDEN');
+      assert.equal(restored.exitCode, 0, restored.stderr);
+      assert.match(restored.stdout, /git version/);
+      assert.match(restored.stdout, /PACK_SRC_HIDDEN/);
 
-        // Logical overlayfs merge: mount two separate .erofs packs into a single read-only /opt/wasmdbox tree
-        const nodePack = join(ROOT_DIR, 'assets/distro/pack-node24.erofs');
-        await machine.mountPack({ name: 'ovl-node', path: nodePack, overlayTarget: '/opt/wasmdbox' });
-        await machine.mountPack({ name: 'ovl-git', path: gitPack, overlayTarget: '/opt/wasmdbox' });
-        const ovlCheck = await bash(
-          '/opt/wasmdbox/bin/node -v && /opt/wasmdbox/bin/git --version && (touch /opt/wasmdbox/ro-test 2>/dev/null && echo OVL_RW || echo OVL_RO_OK) && (ls /run/wasmdbox/pack-mnt 2>/dev/null && echo MNT_LEAK || echo MNT_HIDDEN)',
-        );
-        assert.equal(ovlCheck.exitCode, 0, ovlCheck.stderr);
-        assert.match(ovlCheck.stdout, /v24\./);
-        assert.match(ovlCheck.stdout, /git version/);
-        assert.match(ovlCheck.stdout, /OVL_RO_OK/);
-        assert.match(ovlCheck.stdout, /MNT_HIDDEN/);
+      // Logical overlayfs merge: mount two separate .erofs packs into a single read-only /opt/wasmdbox tree
+      const nodePack = join(ROOT_DIR, 'assets/distro/pack-node24.erofs');
+      await machine.mountPack({ name: 'ovl-node', path: nodePack, overlayTarget: '/opt/wasmdbox' });
+      await machine.mountPack({ name: 'ovl-git', path: gitPack, overlayTarget: '/opt/wasmdbox' });
+      const ovlCheck = await bash(
+        '/opt/wasmdbox/bin/node -v && /opt/wasmdbox/bin/git --version && (touch /opt/wasmdbox/ro-test 2>/dev/null && echo OVL_RW || echo OVL_RO_OK) && (ls /run/wasmdbox/pack-mnt 2>/dev/null && echo MNT_LEAK || echo MNT_HIDDEN)',
+      );
+      assert.equal(ovlCheck.exitCode, 0, ovlCheck.stderr);
+      assert.match(ovlCheck.stdout, /v24\./);
+      assert.match(ovlCheck.stdout, /git version/);
+      assert.match(ovlCheck.stdout, /OVL_RO_OK/);
+      assert.match(ovlCheck.stdout, /MNT_HIDDEN/);
 
-        // Unmounting one member seamlessly transitions /opt/wasmdbox from 2-layer overlayfs to 1-layer RO bind
-        await machine.unmountPack('ovl-git');
-        const ovlSingle = await bash('/opt/wasmdbox/bin/node -v && (test -e /opt/wasmdbox/bin/git && echo GIT_LEFT || echo GIT_REMOVED)');
-        assert.equal(ovlSingle.exitCode, 0, ovlSingle.stderr);
-        assert.match(ovlSingle.stdout, /v24\./);
-        assert.match(ovlSingle.stdout, /GIT_REMOVED/);
+      // Unmounting one member seamlessly transitions /opt/wasmdbox from 2-layer overlayfs to 1-layer RO bind
+      await machine.unmountPack('ovl-git');
+      const ovlSingle = await bash('/opt/wasmdbox/bin/node -v && (test -e /opt/wasmdbox/bin/git && echo GIT_LEFT || echo GIT_REMOVED)');
+      assert.equal(ovlSingle.exitCode, 0, ovlSingle.stderr);
+      assert.match(ovlSingle.stdout, /v24\./);
+      assert.match(ovlSingle.stdout, /GIT_REMOVED/);
 
-        await machine.unmountPack('ovl-node');
-        const ovlEmpty = await bash('test -e /opt/wasmdbox/bin/node && echo NODE_LEFT || echo OVL_EMPTY');
-        assert.match(ovlEmpty.stdout, /OVL_EMPTY/);
-      }
+      await machine.unmountPack('ovl-node');
+      const ovlEmpty = await bash('test -e /opt/wasmdbox/bin/node && echo NODE_LEFT || echo OVL_EMPTY');
+      assert.match(ovlEmpty.stdout, /OVL_EMPTY/);
     });
 
     await t.test('Persistence across reboot & resetSystemOverlay() preserving /home/user', async () => {

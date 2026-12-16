@@ -6,11 +6,11 @@
 
 - Keep `wasmdbox` strictly ESM TypeScript on **Node.js 24.20+** (`.nvmrc` pins `24.24.0`).
 - Always run `npm run build` before tests that consume `dist/`.
-- Guest binary (`guest/wasmdbox-enter.c`), slim Debian 13 arm64 base image (`assets/distro/base-debian.erofs`), 32 GiB `KWSPARS1` template (`assets/distro/kwdata-32g.kwsparse.gz`), and independent runtime packs (`pack-node24.erofs`, `pack-python313-uv.erofs`, `pack-git.erofs`) are built via `npm run images:build -- all` (Docker arm64) and excluded from Git / npm tarballs (published via GitHub Releases in `.github/workflows/build-images.yml`).
+- Tracked guest source (`guest/wasmdbox-enter.c`, `guest/kw-init`, Dockerfiles) and the 32 GiB `KWSPARS1` sparse template (`assets/distro/kwdata-32g.kwsparse.gz`, shipped in npm) live in the repository. Built `.erofs` images (`assets/distro/base-debian.erofs`, `pack-node24.erofs`, `pack-python313-uv.erofs`, `pack-git.erofs`) are produced via `npm run images:build -- all` (Docker `linux/arm64`), excluded from Git and npm tarballs, and published via GitHub Releases in `.github/workflows/build-images.yml`.
 
 ## Verification
 
-- Run `npm run typecheck`, `npm test` (`tests/unit.test.mjs` + `tests/machine.test.mjs`), and `npm run test:package` (`scripts/verify-package.mjs` outside-repo offline tarball verification) on every substantive change.
+- Run `npm run typecheck`, `npm test` (`tests/unit.test.mjs` + `tests/machine.test.mjs`), `npm run demo` (26 standalone syntax-highlighted scenarios under `examples/`), and `npm run test:package` (`scripts/verify-package.mjs` outside-repo offline tarball verification) on every substantive change.
 
 ## Progressive-Disclosure Guides
 

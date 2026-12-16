@@ -33,6 +33,52 @@ const DEFAULT_PRIVATE_CIDRS = [
 
 const defaultPrivateMatchers = DEFAULT_PRIVATE_CIDRS.map(compile);
 
+export function validPort(port: number): boolean {
+  return Number.isInteger(port) && port > 0 && port <= 65535;
+}
+
+export function createPortChecker(ports?: readonly number[]): (port: number) => void {
+  if (ports !== undefined && (!Array.isArray(ports) || !Array.from(ports).every(validPort))) {
+    throw new TypeError('Allowed ports must be integers from 1 to 65535');
+  }
+  const allowedPorts = ports === undefined ? undefined : new Set(ports);
+  return (port: number) => {
+    if (!validPort(port) || (allowedPorts !== undefined && !allowedPorts.has(port))) {
+      throw Object.assign(new Error('Proxy policy denied target port'), { code: 'EPERM' });
+    }
+  };
+}
+
+export function parseDnsOverrides(
+  dnsOverrides?: Readonly<Record<string, readonly string[]>>,
+): Map<string, ResolvedAddress[]> {
+  const overrides = new Map<string, ResolvedAddress[]>();
+  for (const [input, values] of Object.entries(dnsOverrides ?? {})) {
+    const host = normalizeHost(input);
+    if (!Array.isArray(values) || !values.length || values.some(value => !net.isIP(value))) {
+      throw new TypeError('DNS overrides require nonempty arrays of IP addresses');
+    }
+    if (overrides.has(host)) throw new TypeError('Duplicate normalized DNS override');
+    overrides.set(
+      host,
+      values.map(address => ({ address: normalizeHost(address), family: net.isIP(address) as 4 | 6 })),
+    );
+  }
+  return overrides;
+}
+
+export function pinnedLookup(addresses: readonly ResolvedAddress[]): NonNullable<net.TcpNetConnectOpts['lookup']> {
+  return ((_host: string, options: { family?: number; all?: boolean }, callback: (...args: any[]) => void) => {
+    const candidates = options.family ? addresses.filter(item => item.family === options.family) : addresses;
+    if (!candidates.length) {
+      callback(new Error('No allowed address for this family'));
+      return;
+    }
+    if (options.all) callback(null, candidates);
+    else callback(null, candidates[0]!.address, candidates[0]!.family);
+  }) as NonNullable<net.TcpNetConnectOpts['lookup']>;
+}
+
 function isIpOrCidrPattern(pattern: string): boolean {
   if (pattern === '*') return false;
   const [address] = pattern.split('/');
@@ -45,7 +91,7 @@ export function createPolicy({ allow, deny = [], allowPrivate = false }: PolicyO
   const denied = deny.map(compile);
   const active = allowed !== undefined || denied.length > 0;
   // When allow is present and contains NO IP/CIDR rules (only domain/wildcard patterns),
-  // we can reject non-matching domains BEFORE calling host dns.lookup() to prevent DNS exfiltration.
+  // reject non-matching domains BEFORE calling host dns.lookup() to prevent DNS exfiltration.
   const canPrecheckDomainAllow =
     allowed !== undefined && allow !== undefined && !allow.some(isIpOrCidrPattern);
   const matches = (rules: readonly Matcher[] | undefined, host: string) =>
@@ -79,15 +125,18 @@ export function createPolicy({ allow, deny = [], allowPrivate = false }: PolicyO
     ): ResolvedAddress[] {
       checkHost(host);
       const skipDefaultPrivate = options?.isDnsOverride === true;
-      const candidates = addresses.map(({ address }): ResolvedAddress => {
-        if (!net.isIP(address)) throw new TypeError('Resolver must return IP addresses');
-        address = normalizeHost(address);
-        return { address, family: net.isIP(address) as 4 | 6 };
-      }).filter(({ address }) =>
-        !matches(denied, address)
-        && (skipDefaultPrivate || !isPrivateBlocked(address))
-        && (allowed === undefined || matches(allowed, host) || matches(allowed, address)),
-      );
+      const candidates = addresses
+        .map(({ address }): ResolvedAddress => {
+          if (!net.isIP(address)) throw new TypeError('Resolver must return IP addresses');
+          address = normalizeHost(address);
+          return { address, family: net.isIP(address) as 4 | 6 };
+        })
+        .filter(
+          ({ address }) =>
+            !matches(denied, address) &&
+            (skipDefaultPrivate || !isPrivateBlocked(address)) &&
+            (allowed === undefined || matches(allowed, host) || matches(allowed, address)),
+        );
       if (!candidates.length) throw deniedError();
       return candidates;
     },
@@ -99,8 +148,13 @@ export function normalizeHost(input: string): string {
   if (net.isIP(input) === 6) return new URL(`http://[${input}]/`).hostname.slice(1, -1);
   if (net.isIP(input)) return input;
   const host = domainToASCII(input.replace(/\.$/, '').toLowerCase());
-  if (!host || host.length > 253 || !host.split('.').every(label =>
-    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) throw new TypeError('Invalid hostname');
+  if (
+    !host ||
+    host.length > 253 ||
+    !host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+  ) {
+    throw new TypeError('Invalid hostname');
+  }
   return host;
 }
 
@@ -125,8 +179,15 @@ function compile(pattern: string): Matcher {
   }
   const bits = family === 4 ? 32 : 128;
   const length = prefix === undefined ? bits : Number(prefix);
-  if (extra !== undefined || (prefix !== undefined && !/^\d+$/.test(prefix))
-      || !Number.isInteger(length) || length < 0 || length > bits) throw new TypeError('Invalid CIDR');
+  if (
+    extra !== undefined ||
+    (prefix !== undefined && !/^\d+$/.test(prefix)) ||
+    !Number.isInteger(length) ||
+    length < 0 ||
+    length > bits
+  ) {
+    throw new TypeError('Invalid CIDR');
+  }
   const list = new net.BlockList();
   list.addSubnet(address, length, family === 4 ? 'ipv4' : 'ipv6');
   return host => net.isIP(host) !== 0 && list.check(host, net.isIP(host) === 4 ? 'ipv4' : 'ipv6');

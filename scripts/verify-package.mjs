@@ -13,11 +13,10 @@ const temporary = await mkdtemp(join(tmpdir(), 'wasmdbox-package-'));
 const consumer = join(temporary, 'consumer');
 const permissions = [];
 
-const baseDistro = join(root, 'assets/distro/base-debian.erofs');
-const legacyDistro = join(root, 'assets/distro/wasmdbox-debian.erofs');
+const testDistro = join(root, 'assets/distro/base-debian.erofs');
 const nodePack = join(root, 'assets/distro/pack-node24.erofs');
-const testDistro = existsSync(baseDistro) ? baseDistro : legacyDistro;
-assert.ok(existsSync(testDistro), 'Missing base-debian.erofs or wasmdbox-debian.erofs in assets/distro; run npm run images:build first');
+assert.ok(existsSync(testDistro), 'Missing assets/distro/base-debian.erofs; run npm run images:build -- all first');
+assert.ok(existsSync(nodePack), 'Missing assets/distro/pack-node24.erofs; run npm run images:build -- all first');
 
 try {
   const packed = JSON.parse(await run(npm, ['pack', '--ignore-scripts', '--json', '--pack-destination', temporary], root));
@@ -36,7 +35,6 @@ try {
     'dist/internal/disk-lock.js',
     'assets/distro-manifest.json',
     'assets/distro/kwdata-32g.kwsparse.gz',
-    'assets/NOTICE.md',
   ]) {
     assert.ok(included.has(required), `missing package file: ${required}`);
   }
@@ -95,7 +93,7 @@ try {
   await makeReadOnly(join(consumer, 'node_modules/wasmdbox'));
   const out = await run(join(consumer, 'main.mjs'), [], consumer, {
     WASMDBOX_TEST_DISTRO: testDistro,
-    ...(existsSync(baseDistro) && existsSync(nodePack) ? { WASMDBOX_TEST_NODE_PACK: nodePack } : {}),
+    WASMDBOX_TEST_NODE_PACK: nodePack,
     WASMDBOX_TEST_TMP: temporary,
   });
   assert.match(out, /EXTERNAL_CONSUMER_PASS/);
