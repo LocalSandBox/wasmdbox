@@ -346,6 +346,8 @@ test('Wave-3: RootMountManager enforces LRU idle eviction, rmdir cleanup, acquir
     const e1 = await mgr.acquire({ hostPath: recDir, readOnly: false });
     mgr.release(e1);
     rmSync(recDir, { recursive: true, force: true });
+    // Allocate one spacer inode before recreating recDir so Linux ext4/tmpfs bitmap allocator assigns a new ino
+    mkdirSync(join(baseDir, 'inode-spacer'), { recursive: true });
     mkdirSync(recDir, { recursive: true });
     const e2 = await mgr.acquire({ hostPath: recDir, readOnly: false });
     assert.notEqual(e1.guestMountPath, e2.guestMountPath);

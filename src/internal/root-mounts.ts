@@ -133,7 +133,7 @@ export class RootMountManager {
       if (!st.isDirectory()) {
         throw new MachineError('INVALID_OPTIONS', `Host mount path is not a directory: ${canonical}`);
       }
-      rootIdentity = `${st.dev}:${st.ino}`;
+      rootIdentity = `${st.dev}:${st.ino}:${st.birthtimeNs}`;
     } catch (err) {
       if (err instanceof MachineError) throw err;
       throw new MachineError('MOUNT_FAILED', `Failed to stat host mount (${canonical}): ${(err as Error).message}`, {
