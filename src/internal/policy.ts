@@ -89,7 +89,6 @@ export function createPolicy({ allow, deny = [], allowPrivate = false }: PolicyO
   const allowed = allow?.map(compile);
   const allowedIpMatchers = allow?.filter(isIpOrCidrPattern).map(compile) ?? [];
   const denied = deny.map(compile);
-  const active = allowed !== undefined || denied.length > 0;
   // When allow is present and contains NO IP/CIDR rules (only domain/wildcard patterns),
   // reject non-matching domains BEFORE calling host dns.lookup() to prevent DNS exfiltration.
   const canPrecheckDomainAllow =
@@ -104,7 +103,7 @@ export function createPolicy({ allow, deny = [], allowPrivate = false }: PolicyO
     if (matches(denied, host)) throw deniedError();
     if (net.isIP(host)) {
       if (isPrivateBlocked(host)) throw deniedError();
-      if (active && !matches(allowed, host)) throw deniedError();
+      if (allowed !== undefined && !matches(allowed, host)) throw deniedError();
     }
   };
 

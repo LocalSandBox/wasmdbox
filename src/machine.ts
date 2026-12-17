@@ -492,6 +492,9 @@ export class LinuxMachine {
     } catch (err) {
       releaseRunResources();
       if (err instanceof CommandError || err instanceof MachineError) throw err;
+      if (err instanceof RangeError) {
+        throw new MachineError('INVALID_OPTIONS', err.message, { cause: err });
+      }
       throw new MachineError('MACHINE_FAILED', `Failed to spawn guest process: ${(err as Error).message}`, {
         cause: err,
       });

@@ -79,12 +79,17 @@ export async function createMitmCa(extraCaCerts?: readonly string[]): Promise<Mi
     const cached = leaves.get(host);
     if (cached) {
       const resolved = await cached.promise;
+      if (closed) throw new Error('Secrets proxy is closed');
       if (resolved.expiresAt - Date.now() > LEAF_CERT_RENEW_MARGIN_MS) {
-        leaves.delete(host);
-        leaves.set(host, cached);
+        if (leaves.get(host) === cached) {
+          leaves.delete(host);
+          leaves.set(host, cached);
+        }
         return resolved;
       }
-      leaves.delete(host);
+      if (leaves.get(host) === cached) {
+        leaves.delete(host);
+      }
     }
     if (leaves.size >= MAX_LEAF_CERTIFICATES) {
       const evict = [...leaves].find(([, entry]) => entry.ready)?.[0];

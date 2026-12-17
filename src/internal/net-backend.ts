@@ -157,6 +157,7 @@ export async function createManagedNetBackend(
       let pendingGuestEnd = false;
       let bufferedBytes = 0;
 
+      let connectingSocket: net.Socket | undefined;
       let upstreamSocket: net.Socket | undefined;
       let mitmDuplex: Duplex | undefined;
       const mitmWriteCallbacks: Array<() => void> = [];
@@ -175,6 +176,8 @@ export async function createManagedNetBackend(
         activeBridges.delete(drop);
         pendingGuestWrite = [];
         bufferedBytes = 0;
+        connectingSocket?.destroy();
+        connectingSocket = undefined;
         upstreamSocket?.destroy();
         upstreamSocket = undefined;
         mitmDuplex?.destroy();
@@ -242,12 +245,14 @@ export async function createManagedNetBackend(
             noDelay: true,
           }),
         );
+        connectingSocket = upstream;
         const timer = setTimeout(
           () => upstream.destroy(new Error('Upstream TCP connect timeout')),
           CONNECT_TIMEOUT_MS,
         );
         upstream.on('connect', () => {
           clearTimeout(timer);
+          connectingSocket = undefined;
           if (destroyed) {
             upstream.destroy();
             return;

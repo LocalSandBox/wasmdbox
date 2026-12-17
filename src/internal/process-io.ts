@@ -124,7 +124,7 @@ export async function drainStream(
         truncated = true;
       }
     }
-    if (decoder) {
+    if (decoder && !truncated) {
       const tail = decoder.decode();
       if (tail) parts.push(tail);
     }
