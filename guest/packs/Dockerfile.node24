@@ -20,4 +20,4 @@ RUN mkdir -p /pack \
 
 RUN printf '{"schemaVersion":1,"name":"node24","version":"%s","commands":["node","npm","npx","pnpm"]}\n' "${NODE_VERSION}" > /pack/pack.json \
     && mkdir -p /out \
-    && mkfs.erofs -L pack:node24 -zlz4hc -T 0 --all-root /out/pack-node24.erofs /pack
+    && mkfs.erofs -U 00000000-0000-0000-0000-000000000000 -L pack:node24 -zlz4hc -T 0 --all-root /out/pack-node24.erofs /pack

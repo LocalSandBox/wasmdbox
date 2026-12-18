@@ -27,7 +27,11 @@ RUN mkdir -p /pack/bin /pack/python \
        /pack/python/current/lib/python3.*/idlelib \
        /pack/python/current/lib/python3.*/tkinter \
        /pack/python/current/lib/python3.*/turtledemo \
-       /pack/python/current/share /root/.cache
+       /pack/python/current/share /root/.cache \
+    && /pack/python/current/bin/python3 -I -B -m compileall -q -f \
+       --invalidation-mode=unchecked-hash -o 0 \
+       -s /pack/python/current -p /opt/packs/python313-uv/python/current \
+       /pack/python/current/lib/python3.*
 
 # Relocatable wrappers so symlinks from /opt/packs/bin/python3 -> /opt/packs/python313-uv/bin/python3 work everywhere
 RUN printf '#!/bin/sh\nPACK_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"\nexec "$PACK_DIR/python/current/bin/python3" "$@"\n' > /pack/bin/python3 \
@@ -36,7 +40,7 @@ RUN printf '#!/bin/sh\nPACK_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && p
     && printf '#!/bin/sh\nPACK_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"\nexec "$PACK_DIR/python/current/bin/python3" -m pip "$@"\n' > /pack/bin/pip \
     && chmod 0755 /pack/bin/python3 /pack/bin/python /pack/bin/pip3 /pack/bin/pip
 
-RUN PY_VER="$(/pack/python/current/bin/python3 -c 'import sys; print(".".join(map(str, sys.version_info[:3])))')" \
+RUN PY_VER="$(/pack/python/current/bin/python3 -I -B -c 'import sys; print(".".join(map(str, sys.version_info[:3])))')" \
     && printf '{"schemaVersion":1,"name":"python313-uv","version":"%s+uv%s","commands":["python","python3","pip","pip3","uv","uvx"]}\n' "$PY_VER" "${UV_VERSION}" > /pack/pack.json \
     && mkdir -p /out \
-    && mkfs.erofs -L pack:py313uv -zlz4hc -T 0 --all-root /out/pack-python313-uv.erofs /pack
+    && mkfs.erofs -U 00000000-0000-0000-0000-000000000000 -L pack:py313uv -zlz4hc -T 0 --all-root /out/pack-python313-uv.erofs /pack

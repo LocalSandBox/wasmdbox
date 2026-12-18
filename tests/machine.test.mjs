@@ -129,6 +129,14 @@ test('LinuxMachine Phase 1 end-to-end verification suite', { timeout: 240_000 },
       assert.equal(fast.exitCode, 0);
       assert.equal(fast.stdout.trim(), 'ping');
       console.log(`[BENCH] trivial echo exec: ${Math.round(performance.now() - e0)} ms`);
+
+      // Verify python313-uv ships precompiled unchecked-hash .pyc (immune to mkfs.erofs -T 0)
+      const pycCheck = await bash(
+        `python3 -B -c 'import importlib.util, os, pip, struct; flags = [struct.unpack("<I", open(importlib.util.cache_from_source(m.__file__), "rb").read(8)[4:8])[0] for m in (os, pip)]; assert flags == [1, 1], f"expected unchecked-hash flags [1, 1], got {flags}"; print("PYC_OK", flags)'`,
+        { roots: { '/workspace': { hostPath: wsA } } },
+      );
+      assert.equal(pycCheck.exitCode, 0, pycCheck.stderr);
+      assert.match(pycCheck.stdout, /PYC_OK \[1, 1\]/);
     });
 
     await t.test('FS-01/02/03: host atomic rename + bumpRootGeneration immediate visibility & denyWritePaths', async () => {
