@@ -1,5 +1,5 @@
 import tls from 'node:tls';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, X509Certificate } from 'node:crypto';
 import * as x509 from '@peculiar/x509';
 
 export interface LeafCert {
@@ -9,14 +9,39 @@ export interface LeafCert {
 }
 
 export interface MitmCa {
-  /** Extra CA PEM for Node (`NODE_EXTRA_CA_CERTS`). */
+  /** Extra CA PEM for Node (`NODE_EXTRA_CA_CERTS`): ephemeral root CA first, followed by deduplicated host non-bundled CAs. */
   readonly caCertPem: string;
-  /** Full CA bundle PEM including system/caller CAs + ephemeral root CA (`SSL_CERT_FILE`, `CURL_CA_BUNDLE`). */
+  /** Full CA bundle PEM: ephemeral root CA + deduplicated default/system/extra/caller CAs (`SSL_CERT_FILE`, `CURL_CA_BUNDLE`). */
   readonly caBundlePem: string;
-  /** Upstream TLS verification roots (system + caller CAs ONLY, excluding ephemeral MITM CA). */
+  /** Upstream TLS verification roots (deduplicated default/system/extra/caller CAs, excluding ephemeral MITM CA). */
   readonly upstreamCAs: readonly string[];
   leafFor(host: string): Promise<LeafCert>;
   close(): void;
+}
+
+const PEM_CERT_BLOCK = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+
+function parseNormalizedCerts(
+  inputs: readonly string[],
+  strict: boolean,
+): Array<{ fingerprint: string; pem: string }> {
+  const out: Array<{ fingerprint: string; pem: string }> = [];
+  for (const input of inputs) {
+    const blocks = input.match(PEM_CERT_BLOCK);
+    if (!blocks || blocks.length === 0) {
+      if (strict) throw new TypeError('Invalid CA certificate PEM in caCerts');
+      continue;
+    }
+    for (const block of blocks) {
+      try {
+        const cert = new X509Certificate(block);
+        out.push({ fingerprint: cert.fingerprint256, pem: cert.toString().trim() });
+      } catch {
+        if (strict) throw new TypeError('Invalid CA certificate PEM in caCerts');
+      }
+    }
+  }
+  return out;
 }
 
 const MAX_LEAF_CERTIFICATES = 128;
@@ -33,13 +58,26 @@ export async function createMitmCa(extraCaCerts?: readonly string[]): Promise<Mi
     throw new TypeError('CA certificates must be strings');
   }
 
-  const upstreamCAs = [
-    ...new Set([
-      ...tls.getCACertificates('default'),
-      ...tls.getCACertificates('system'),
-      ...(extraCaCerts ?? []),
-    ]),
-  ];
+  const bundledFingerprints = new Set(
+    parseNormalizedCerts(tls.getCACertificates('bundled'), false).map(c => c.fingerprint),
+  );
+  const callerParsed = extraCaCerts ? parseNormalizedCerts(extraCaCerts, true) : [];
+  const seen = new Set<string>();
+  const upstreamEntries: Array<{ fingerprint: string; pem: string }> = [];
+  for (const entry of [
+    ...parseNormalizedCerts(tls.getCACertificates('default'), false),
+    ...parseNormalizedCerts(tls.getCACertificates('system'), false),
+    ...parseNormalizedCerts(tls.getCACertificates('extra'), false),
+    ...callerParsed,
+  ]) {
+    if (seen.has(entry.fingerprint)) continue;
+    seen.add(entry.fingerprint);
+    upstreamEntries.push(entry);
+  }
+  const upstreamCAs = upstreamEntries.map(c => c.pem);
+  const hostExtraCAs = upstreamEntries
+    .filter(c => !bundledFingerprints.has(c.fingerprint))
+    .map(c => c.pem);
 
   const webCrypto = globalThis.crypto;
   const subtle = webCrypto.subtle;
@@ -67,9 +105,9 @@ export async function createMitmCa(extraCaCerts?: readonly string[]): Promise<Mi
     },
     webCrypto,
   );
-  const rootPem = caCertObj.toString('pem');
-  const caBundlePem = [...upstreamCAs, rootPem].join('\n') + '\n';
-  const nodeExtraCaPem = [...(extraCaCerts ?? []), rootPem].join('\n') + '\n';
+  const rootPem = caCertObj.toString('pem').trim();
+  const caBundlePem = [rootPem, ...upstreamCAs].join('\n') + '\n';
+  const nodeExtraCaPem = [rootPem, ...hostExtraCAs].join('\n') + '\n';
 
   const leaves = new Map<string, { promise: Promise<LeafCert>; ready: boolean }>();
   let closed = false;

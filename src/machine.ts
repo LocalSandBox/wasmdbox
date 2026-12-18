@@ -12,6 +12,7 @@ import {
   type Subprocess,
 } from 'unkernel/node';
 import { CommandError, MachineError } from './errors.js';
+import { RESERVED_TLS_ENV_NAMES } from './internal/credential-leases.js';
 import { openPreparedDataDisk, type DiskLock } from './internal/disk-lock.js';
 import { resolveBundledDistro, verifyFileSha256 } from './internal/distro-assets.js';
 import { createManagedNetBackend, type ManagedNetBackend } from './internal/net-backend.js';
@@ -91,13 +92,18 @@ function buildGuestEnv(
     LANG: 'C.UTF-8',
     ...(options.privileged ? {} : baseEnv),
     ...(options.env ?? {}),
-    ...(net ? net.guestEnv : {}),
   };
   for (const lease of options.credentialLeases ?? []) {
     Object.assign(env, lease.env);
   }
   if (execLease) {
     Object.assign(env, execLease.env);
+  }
+  if (net) {
+    for (const key of RESERVED_TLS_ENV_NAMES) {
+      delete env[key];
+    }
+    Object.assign(env, net.guestEnv);
   }
   return env;
 }

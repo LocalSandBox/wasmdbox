@@ -15,7 +15,12 @@ export const GUEST_TLS_CA_ENV = Object.freeze({
   GIT_SSL_CAINFO: `${GUEST_CA_MOUNT_DIR}${GUEST_CA_BUNDLE_FILE}`,
 });
 
-const RESERVED_TLS_ENV_NAMES = new Set(['NODE_OPTIONS', ...Object.keys(GUEST_TLS_CA_ENV)]);
+export const RESERVED_TLS_ENV_NAMES: ReadonlySet<string> = new Set([
+  'NODE_OPTIONS',
+  'SSL_CERT_DIR',
+  'GIT_SSL_CAPATH',
+  ...Object.keys(GUEST_TLS_CA_ENV),
+]);
 const SECRET_TOKEN_PREFIX = 'sandbox-';
 const SECRET_RANDOM_BYTES = (SECRET_TOKEN_BYTES - SECRET_TOKEN_PREFIX.length) / 2;
 

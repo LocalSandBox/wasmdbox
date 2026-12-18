@@ -98,7 +98,11 @@ export interface MachineOptions {
   packs?: readonly ToolPackMount[];
   network?: false | NetworkOptions;
   resources?: MachineResourceOptions;
-  /** Default environment variables applied to every execution unless overridden. */
+  /**
+   * Default environment variables applied to every non-privileged execution unless overridden.
+   * When managed networking (`network !== false`) is active, entries in `RESERVED_TLS_ENV_NAMES`
+   * are stripped and replaced by the managed guest CA bundle paths.
+   */
   env?: Readonly<Record<string, string>>;
   startupTimeoutMs?: number;
   signal?: AbortSignal;
@@ -116,6 +120,10 @@ export interface CredentialLease {
 
 export interface CommandOptions {
   cwd?: string;
+  /**
+   * Per-command environment variables. When managed networking (`network !== false`) is active,
+   * entries in `RESERVED_TLS_ENV_NAMES` are stripped and replaced by the managed guest CA bundle paths.
+   */
   env?: Readonly<Record<string, string>>;
   /**
    * Per-execution virtual root mounts (e.g. `{ '/workspace': { hostPath, readOnly: false, denyWritePaths: ['.protected'] } }`).

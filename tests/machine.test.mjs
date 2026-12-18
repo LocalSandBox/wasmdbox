@@ -328,6 +328,33 @@ except OSError as e:
       assert.equal(afterJson.custom, 'REAL_SECRET_TWO', 'Unrevoked peer account must still work');
       lease2.revoke();
 
+      // Pure L4 tunnel (0 active secret leases) trusts configured caCerts in Node & strips reserved TLS / NODE_OPTIONS vars from both env and forged credentialLeases
+      const tunnelAndStrip = await bash(
+        `node -e "if (process.env.NODE_OPTIONS || process.env.SSL_CERT_DIR || process.env.GIT_SSL_CAPATH) throw new Error('LEAKED_TLS_ENV'); fetch('${url}').then(r=>r.json()).then(d=>console.log('L4_NODE_OK:' + d.ok + ':' + process.env.SSL_CERT_FILE))"`,
+        {
+          env: {
+            NODE_OPTIONS: '--require=/nonexistent-injected-hook.cjs',
+            SSL_CERT_DIR: '/tmp/attacker-certs',
+            GIT_SSL_CAPATH: '/tmp/attacker-git-certs',
+            SSL_CERT_FILE: '/tmp/attacker-ca.pem',
+            NODE_EXTRA_CA_CERTS: '/tmp/attacker-ca.pem',
+          },
+          credentialLeases: [
+            {
+              leaseId: 'structural-forged-lease',
+              revoked: false,
+              env: {
+                NODE_OPTIONS: '--require=/forged-lease-hook.cjs',
+                SSL_CERT_FILE: '/tmp/forged-lease.pem',
+              },
+              revoke() {},
+            },
+          ],
+        },
+      );
+      assert.equal(tunnelAndStrip.exitCode, 0, tunnelAndStrip.stderr);
+      assert.match(tunnelAndStrip.stdout, /L4_NODE_OK:true:\/run\/wasmdbox\/ca\/ca-bundle\.crt/);
+
       // Disallowed external domain fails closed without DNS exfiltration
       const blocked = await bash('curl -sS --max-time 5 https://exfil.evil-example.invalid/ 2>&1; echo "RC=$?"');
       assert.match(blocked.stdout, /RC=[1-9]/);

@@ -159,6 +159,8 @@ test('CredentialLeaseStore enforces 128-byte placeholders, blocks reserved TLS e
   const store = createCredentialLeaseStore();
 
   assert.throws(() => store.grantCredentials({ SSL_CERT_FILE: { value: 'x', hosts: ['api.example.com'] } }), /TLS/);
+  assert.throws(() => store.grantCredentials({ SSL_CERT_DIR: { value: 'x', hosts: ['api.example.com'] } }), /TLS/);
+  assert.throws(() => store.grantCredentials({ GIT_SSL_CAPATH: { value: 'x', hosts: ['api.example.com'] } }), /TLS/);
   assert.throws(() => store.grantCredentials({ NODE_OPTIONS: { value: 'x', hosts: ['api.example.com'] } }), /TLS/);
 
   const lease = store.grantCredentials({ API_KEY: { value: 'real-secret', hosts: ['api.example.com'] } });
@@ -282,6 +284,70 @@ test('Wave-3: createMitmCa enforces 128-entry LRU cap under waved concurrency an
   } finally {
     caBurst.close();
   }
+});
+
+test('createMitmCa places root CA first, deduplicates by DER fingerprint across PEM formatting, and propagates independent system/extra CAs', async (t) => {
+  const tls = (await import('node:tls')).default;
+  const { X509Certificate } = await import('node:crypto');
+  const selfsigned = (await import('selfsigned')).default;
+  const { createMitmCa } = await import('../dist/internal/mitm-ca.js');
+
+  const mint = async (cn) => (await selfsigned.generate([{ name: 'commonName', value: cn }], { keySize: 2048 })).cert;
+  const bundledPem = await mint('Bundled Mozilla Root');
+  const systemPem = await mint('Host System Enterprise Root');
+  const hostExtraPem = await mint('Host NODE_EXTRA_CA_CERTS Root');
+  const callerPem = await mint('Caller Explicit CA');
+
+  const fp = (pem) => new X509Certificate(pem).fingerprint256;
+  const extractFps = (bundle) =>
+    (bundle.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? []).map(fp);
+
+  // Reformat bundledPem with CRLF and comment header to verify DER-based (not raw string) deduplication
+  const reformattedBundledPem = `# Mozilla comment header\r\n${bundledPem.replace(/\r?\n/g, '\r\n')}\r\n`;
+
+  // Case 1: `default` has ONLY bundled root; `system` and `extra` must each be discovered independently
+  t.mock.method(tls, 'getCACertificates', (type = 'default') => {
+    if (type === 'bundled') return [bundledPem];
+    if (type === 'system') return [reformattedBundledPem, systemPem];
+    if (type === 'extra') return [hostExtraPem];
+    return [bundledPem];
+  });
+
+  const ca1 = await createMitmCa([callerPem, reformattedBundledPem]);
+  try {
+    const bundleFps = extractFps(ca1.caBundlePem);
+    const nodeExtraFps = extractFps(ca1.caCertPem);
+
+    // Ephemeral MITM root is the VERY FIRST block in both bundles so trailing certs can never shadow it
+    assert.equal(bundleFps[0], nodeExtraFps[0]);
+    assert.ok(! [bundledPem, systemPem, hostExtraPem, callerPem].map(fp).includes(nodeExtraFps[0]));
+
+    // Full bundle has ephemeral + bundled + system + extra + caller (5 unique certs, DER-deduplicated)
+    assert.equal(bundleFps.length, 5);
+    // Node extra bundle omits bundled Mozilla root (4 unique certs: ephemeral + system + extra + caller)
+    assert.deepEqual(nodeExtraFps.slice(1), [fp(systemPem), fp(hostExtraPem), fp(callerPem)]);
+  } finally {
+    ca1.close();
+  }
+
+  // Case 2: Host running with NODE_USE_SYSTEM_CA=1 (`default` already includes `system`) still retains `system` in nodeExtraCaPem
+  t.mock.method(tls, 'getCACertificates', (type = 'default') => {
+    if (type === 'bundled') return [bundledPem];
+    if (type === 'system') return [systemPem];
+    if (type === 'extra') return [];
+    return [bundledPem, systemPem];
+  });
+  const ca2 = await createMitmCa();
+  try {
+    const nodeExtraFps2 = extractFps(ca2.caCertPem);
+    assert.equal(nodeExtraFps2.length, 2);
+    assert.equal(nodeExtraFps2[1], fp(systemPem));
+  } finally {
+    ca2.close();
+  }
+
+  // Case 3: Malformed caller caCerts fails fast before boot
+  await assert.rejects(() => createMitmCa(['not-a-valid-pem']), TypeError);
 });
 
 test('Wave-3: RootMountManager enforces LRU idle eviction, rmdir cleanup, acquire/bumpGeneration race safety, and recreated inode detection', async () => {
