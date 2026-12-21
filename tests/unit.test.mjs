@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { stageMemoryRoot } from '../dist/internal/memory-roots.js';
 import { createPolicy } from '../dist/internal/policy.js';
 import { SecretReplacer, SECRET_TOKEN_BYTES } from '../dist/internal/secret-replacer.js';
 import { acquireDiskLock } from '../dist/internal/disk-lock.js';
@@ -205,9 +206,9 @@ test('prepareLargeArgvJob stages >8 KiB shell scripts into MemoryFs and preserve
   assert.deepEqual(big.effectiveArgv, ['/usr/bin/bash', '-l', '/run/wasmdbox/job']);
 });
 
-test('Wave-3: policy blocks literal private/denied IPs when allow is omitted, and drainStream drops partial UTF-8 cleanly at truncation cap', async () => {
+test('Wave-3: policy blocks literal private/denied IPs when allow is omitted, and captureStream drops partial UTF-8 cleanly at truncation cap', async () => {
   const { Readable } = await import('node:stream');
-  const { drainStream } = await import('../dist/internal/process-io.js');
+  const { captureStream } = await import('../dist/internal/process-io.js');
 
   const denyOnly = createPolicy({ deny: ['203.0.113.0/24'] });
   assert.throws(() => denyOnly.checkHost('203.0.113.42'));
@@ -225,15 +226,8 @@ test('Wave-3: policy blocks literal private/denied IPs when allow is omitted, an
   // 4-byte emoji ('🚀') split across maxBytes truncation boundary across every offset (0..3 tail bytes)
   for (const prefixLen of [8, 9, 10, 11]) {
     const raw = Buffer.concat([Buffer.from('A'.repeat(prefixLen), 'utf8'), Buffer.from('🚀结尾', 'utf8')]);
-    const source = new ReadableStream({
-      start(ctrl) {
-        ctrl.enqueue(raw.subarray(0, 10));
-        ctrl.enqueue(raw.subarray(10));
-        ctrl.close();
-      },
-    });
-    const out = new Readable({ read() {} });
-    const res = await drainStream(source, out, 11, false);
+    const source = Readable.from([raw.subarray(0, 10), raw.subarray(10)]);
+    const res = await captureStream(source, 11);
     assert.equal(res.truncated, true);
     assert.equal(res.text.includes('\uFFFD'), false);
     assert.equal(res.text, 'A'.repeat(prefixLen));
@@ -380,7 +374,7 @@ test('Wave-3: RootMountManager enforces LRU idle eviction, rmdir cleanup, acquir
     });
 
     for (const d of dirs) {
-      const entry = await mgr.acquire({ hostPath: d, readOnly: false });
+      const entry = await mgr.acquire({ hostPath: d, writable: true });
       mgr.release(entry);
     }
     await mgr.drainRetiring();
@@ -393,7 +387,7 @@ test('Wave-3: RootMountManager enforces LRU idle eviction, rmdir cleanup, acquir
     mkdirSync(raceDir, { recursive: true });
     let releaseGate;
     mountGate = new Promise(resolve => { releaseGate = resolve; });
-    const acqPromise = mgr.acquire({ hostPath: raceDir, readOnly: false });
+    const acqPromise = mgr.acquire({ hostPath: raceDir, writable: true });
     await new Promise(r => setTimeout(r, 10));
     mgr.bumpGeneration(raceDir);
     releaseGate();
@@ -409,17 +403,53 @@ test('Wave-3: RootMountManager enforces LRU idle eviction, rmdir cleanup, acquir
     // Recreated directory with new inode mounts fresh entry even without bumpGeneration()
     const recDir = join(baseDir, 'recreated');
     mkdirSync(recDir, { recursive: true });
-    const e1 = await mgr.acquire({ hostPath: recDir, readOnly: false });
+    const e1 = await mgr.acquire({ hostPath: recDir, writable: true });
     mgr.release(e1);
     rmSync(recDir, { recursive: true, force: true });
     // Allocate one spacer inode before recreating recDir so Linux ext4/tmpfs bitmap allocator assigns a new ino
     mkdirSync(join(baseDir, 'inode-spacer'), { recursive: true });
     mkdirSync(recDir, { recursive: true });
-    const e2 = await mgr.acquire({ hostPath: recDir, readOnly: false });
+    const e2 = await mgr.acquire({ hostPath: recDir, writable: true });
     assert.notEqual(e1.guestMountPath, e2.guestMountPath);
     mgr.release(e2);
     await mgr.closeAll();
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
+});
+
+test('MemoryRootMount: rejects invalid files and non-flat names', async () => {
+  const { MemoryFs } = await import('unkernel/node');
+  const stage = files => stageMemoryRoot(new MemoryFs(), '/mem-t/0', '/m', files);
+  for (const files of [null, [], 'bad', { f: () => 'x' }]) {
+    assert.throws(() => stage(files), { code: 'INVALID_OPTIONS' });
+  }
+  for (const path of ['', '.', '..', 'a/b', 'sub/nested.txt', '/abs', 'a/', 'a//b', './a', '../escape', 'a/../b', 'a\\b', 'a\0b']) {
+    assert.throws(() => stage({ [path]: 'x' }), { code: 'INVALID_OPTIONS' }, JSON.stringify(path));
+  }
+});
+
+test('MemoryRootMount: read-only directories, empty roots, case sensitivity and Buffer snapshot', async () => {
+  const { MemoryFs } = await import('unkernel/node');
+  const mutableBuf = Buffer.from('-ORIGINAL_BYTES-').subarray(1, -1);
+  const memFs = new MemoryFs();
+  const b0 = stageMemoryRoot(memFs, '/mem-run1/0', '/empty', {});
+  const b1 = stageMemoryRoot(memFs, '/mem-run1/1', '/data', {
+    'nested.txt': 'hello',
+    A: 'upper',
+    a: 'lower',
+    'bin.dat': mutableBuf,
+  });
+  mutableBuf.fill(0);
+
+  assert.equal(b0, '/run/wasmdbox/jobs/mem-run1/0:/empty:ro');
+  assert.equal(b1, '/run/wasmdbox/jobs/mem-run1/1:/data:ro');
+  assert.deepEqual(memFs.list('/mem-run1/0'), []);
+  assert.equal(memFs.stat('/mem-run1/0').mode, 0o555);
+  assert.equal(memFs.stat('/mem-run1/1').mode, 0o555);
+  assert.equal(memFs.stat('/mem-run1/1/bin.dat').mode, 0o444);
+  assert.equal(memFs.readText('/mem-run1/1/bin.dat'), 'ORIGINAL_BYTES');
+  assert.equal(memFs.readText('/mem-run1/1/A'), 'upper');
+  assert.equal(memFs.readText('/mem-run1/1/a'), 'lower');
+  assert.equal(memFs.readText('/mem-run1/1/nested.txt'), 'hello');
 });

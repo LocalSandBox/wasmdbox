@@ -21,7 +21,7 @@ const machine = await LinuxMachine.boot({
 });
 try {
   const result = await machine.exec(['node', '/case/guest.cjs'], {
-    roots: { '/case': { hostPath: caseDir, readOnly: true } },
+    roots: { '/case': { type: 'host', hostPath: caseDir } },
     env: { API_URL: `https://api.demo.test:${fixture.port}/demo` },
     secrets: {
       API_KEY: { value: 'host-only-demo-token', hosts: ['api.demo.test'], ports: [fixture.port] },

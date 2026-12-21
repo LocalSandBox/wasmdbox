@@ -9,11 +9,17 @@ Managed resident Linux virtual machines powered by `pithings/unkernel` (`unkerne
 
 ## Quick Start
 
+This example reads the manifest from the repository root. When using the npm package, stage the EROFS image separately and pass its local path as `image.distroPath`. Use the SHA-256 from the matching release.
+
 ```ts
 import { LinuxMachine } from 'wasmdbox';
+import manifest from './assets/distro-manifest.json' with { type: 'json' };
+import { resolve } from 'node:path';
+
+const distroPath = resolve('assets', manifest.distro.file);
 
 const machine = await LinuxMachine.boot({
-  image: { distroPath: '/path/to/base-debian.erofs' },
+  image: { distroPath, sha256: manifest.distro.sha256 },
   dataDisk: { path: '/path/to/kwdata.img' },
   packs: [
     { name: 'node24', path: '/path/to/pack-node24.erofs' },
@@ -28,15 +34,35 @@ const machine = await LinuxMachine.boot({
 const result = await machine.exec(['bash', '-lc', 'node -v && python3 --version && git --version'], {
   roots: {
     '/workspace': {
+      type: 'host',
       hostPath: '/path/to/project',
+      writable: true,
       denyWritePaths: ['.protected'],
+    },
+    '/doc-in': {
+      type: 'memory',
+      files: { 'note.txt': 'hello from host memory' },
     },
   },
 });
 
 console.log(result.stdout);
+
+const child = await machine.spawn(['uname', '-a']);
+child.stdout.pipe(process.stdout);
+child.stderr.pipe(process.stderr);
+const { exitCode } = await child.wait();
+console.log(exitCode);
 await machine.close();
 ```
+
+## Execution in v3
+
+- Commands start in `/home/user` even when `/workspace` is mounted. Set `cwd: '/workspace'` for project-relative paths.
+- Host roots default to read-only. Only `writable: true` enables writes. Memory roots accept flat filenames only. Empty names, dot entries, slashes, backslashes and NUL are invalid.
+- `exec()` captures UTF-8 with a separate 512 KiB limit per stream. Set `outputBytes: null` for unlimited capture. With `check: true`, a nonzero exit throws a `CommandError` containing the captured result.
+- `spawn()` delivers raw, uncapped Buffers. Consume both streams. `wait()` returns only `exitCode` and optional `hostEntriesOmitted`.
+- Pass secrets per command or attach leases from `grantCredentials()` through `credentialLeases`.
 
 ## Core Capabilities
 

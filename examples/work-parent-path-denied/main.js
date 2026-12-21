@@ -7,8 +7,8 @@ const machine = await LinuxMachine.boot({ ...exampleImageOptions(), network: fal
 try {
   const output = await machine.exec(['node', '/case/guest.cjs'], {
     roots: {
-      '/case': { hostPath: caseDir, readOnly: true },
-      '/workspace': { hostPath: caseDir, readOnly: true },
+      '/case': { type: 'host', hostPath: caseDir },
+      '/workspace': { type: 'host', hostPath: caseDir },
     },
     timeoutMs: 30_000,
     check: true,

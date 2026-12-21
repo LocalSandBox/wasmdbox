@@ -14,7 +14,7 @@ const machine = await LinuxMachine.boot({ ...exampleImageOptions(), network: fal
 try {
   // Prime mount cache, then perform atomic host edit + bumpRootGeneration()
   await machine.exec(['cat', '/mounted/hello.txt'], {
-    roots: { '/mounted': { hostPath: mountDir, readOnly: true } },
+    roots: { '/mounted': { type: 'host', hostPath: mountDir } },
     check: true,
   });
   writeFileSync(join(mountDir, 'hello.txt.tmp'), 'updated after boot\n');
@@ -23,8 +23,8 @@ try {
 
   const output = await machine.exec(['node', '/case/guest.cjs'], {
     roots: {
-      '/case': { hostPath: caseDir, readOnly: true },
-      '/mounted': { hostPath: mountDir, readOnly: true },
+      '/case': { type: 'host', hostPath: caseDir },
+      '/mounted': { type: 'host', hostPath: mountDir },
     },
     timeoutMs: 30_000,
     check: true,

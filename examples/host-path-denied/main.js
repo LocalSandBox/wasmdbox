@@ -7,7 +7,7 @@ const hiddenPath = fileURLToPath(new URL('./fixtures/hidden.txt', import.meta.ur
 const machine = await LinuxMachine.boot({ ...exampleImageOptions(), network: false });
 try {
   const output = await machine.exec(['node', '/case/guest.cjs', hiddenPath], {
-    roots: { '/case': { hostPath: caseDir, readOnly: true } },
+    roots: { '/case': { type: 'host', hostPath: caseDir } },
     timeoutMs: 30_000,
     check: true,
   });

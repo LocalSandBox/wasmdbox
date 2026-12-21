@@ -19,7 +19,7 @@ const machine = await LinuxMachine.boot({
 });
 try {
   const result = await machine.exec(['node', '/case/guest.cjs'], {
-    roots: { '/case': { hostPath: caseDir, readOnly: true } },
+    roots: { '/case': { type: 'host', hostPath: caseDir } },
     env: { DENIED_URL: `https://blocked.demo.test:${fixture.port}/` },
     timeoutMs: 30_000,
     check: true,

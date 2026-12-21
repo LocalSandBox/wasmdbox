@@ -83,56 +83,40 @@ export function createStdinBridge(
   return { stdin, closeStdin };
 }
 
-export async function drainStream(
+export async function pumpStream(
   source: ReadableStream<Uint8Array>,
   target: Readable,
-  maxBytes: number | null,
-  rawBinary: boolean,
-): Promise<{ text: string; truncated: boolean }> {
+  observe: (chunk: Buffer) => void,
+): Promise<void> {
   const reader = source.getReader();
-  const decoder = rawBinary ? null : new TextDecoder('utf-8', { fatal: false });
-  const parts: string[] = [];
-  let capturedBytes = 0;
-  let truncated = false;
-
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      if (!value || value.byteLength === 0) continue;
-
-      if (rawBinary) {
-        if (!target.destroyed) target.push(Buffer.from(value));
-        continue;
-      }
-
-      if (maxBytes === null) {
-        if (!target.destroyed) target.push(Buffer.from(value));
-        parts.push(decoder!.decode(value, { stream: true }));
-        capturedBytes += value.byteLength;
-        continue;
-      }
-
-      const remaining = maxBytes - capturedBytes;
-      if (remaining > 0) {
-        const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
-        if (!target.destroyed) target.push(Buffer.from(slice));
-        parts.push(decoder!.decode(slice, { stream: true }));
-        capturedBytes += slice.byteLength;
-        if (value.byteLength > remaining) truncated = true;
-      } else {
-        truncated = true;
-      }
-    }
-    if (decoder && !truncated) {
-      const tail = decoder.decode();
-      if (tail) parts.push(tail);
+      const chunk = Buffer.from(value);
+      observe(chunk);
+      if (!target.destroyed) target.push(chunk);
     }
   } catch {
-    // Stream aborted or closed during teardown.
+    // Guest streams can close during teardown.
   } finally {
-    try { reader.releaseLock(); } catch { /* ignore */ }
+    reader.releaseLock();
     if (!target.destroyed) target.push(null);
   }
+}
+
+export async function captureStream(source: Readable, maxBytes: number | null) {
+  const decoder = new TextDecoder();
+  const parts: string[] = [];
+  let remaining = maxBytes ?? Infinity;
+  let truncated = false;
+  for await (const chunk of source) {
+    if (chunk.length > remaining) truncated = true;
+    if (!remaining) continue;
+    const bytes = chunk.subarray(0, remaining);
+    remaining -= bytes.length;
+    parts.push(decoder.decode(bytes, { stream: true }));
+  }
+  if (!truncated) parts.push(decoder.decode());
   return { text: parts.join(''), truncated };
 }

@@ -9,10 +9,8 @@ export type MachineErrorCode =
   | 'DISK_LOCKED'
   | 'MACHINE_CLOSED'
   | 'MACHINE_FAILED'
-  | 'PROXY_FAILED'
   | 'MOUNT_FAILED'
-  | 'TERMINATION_FAILED'
-  | 'CLOSE_FAILED';
+  | 'TERMINATION_FAILED';
 
 export class MachineError extends Error {
   override readonly name = 'MachineError';
@@ -27,8 +25,7 @@ export type CommandErrorCode =
   | 'ABORTED'
   | 'KILLED'
   | 'TERMINATION_FAILED'
-  | 'COMMAND_NOT_FOUND'
-  | 'STDIN_FAILED';
+  | 'COMMAND_NOT_FOUND';
 
 export function commandErrorMessage(code: CommandErrorCode): string {
   switch (code) {
@@ -44,21 +41,12 @@ export function commandErrorMessage(code: CommandErrorCode): string {
       return 'Command process tree termination could not be confirmed';
     case 'COMMAND_NOT_FOUND':
       return 'Command not found';
-    case 'STDIN_FAILED':
-      return 'Cannot write to command stdin';
   }
 }
 
 export class CommandError extends Error {
   override readonly name = 'CommandError';
-  readonly result?: CommandResult;
-
-  constructor(code: CommandErrorCode, messageOrResult?: string | CommandResult, maybeResult?: CommandResult) {
-    const message = typeof messageOrResult === 'string' ? messageOrResult : commandErrorMessage(code);
-    super(message);
-    this.code = code;
-    this.result = typeof messageOrResult === 'object' ? messageOrResult : maybeResult;
+  constructor(readonly code: CommandErrorCode, readonly result?: CommandResult) {
+    super(commandErrorMessage(code));
   }
-
-  readonly code: CommandErrorCode;
 }

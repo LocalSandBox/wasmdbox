@@ -13,7 +13,7 @@ const { port } = trap.address();
 const machine = await LinuxMachine.boot({ ...exampleImageOptions(), network: false });
 try {
   const output = await machine.exec(['node', '/case/guest.cjs', String(port)], {
-    roots: { '/case': { hostPath: caseDir, readOnly: true } },
+    roots: { '/case': { type: 'host', hostPath: caseDir } },
     timeoutMs: 30_000,
     check: true,
   });

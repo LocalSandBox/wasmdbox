@@ -16,7 +16,7 @@ try {
   await machine.mountPack({ name: 'ovl-node', path: nodePack, overlayTarget: '/opt/wasmdbox' });
   await machine.mountPack({ name: 'ovl-git', path: gitPack, overlayTarget: '/opt/wasmdbox' });
   const output = await machine.exec(['node', '/case/guest.cjs'], {
-    roots: { '/case': { hostPath: caseDir, readOnly: true } },
+    roots: { '/case': { type: 'host', hostPath: caseDir } },
     timeoutMs: 30_000,
     check: true,
   });

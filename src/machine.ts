@@ -1,12 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import { resolve } from 'node:path';
-import { Duplex, Readable } from 'node:stream';
+import { Duplex, Readable, type Writable } from 'node:stream';
 import {
   checkSupport,
   createKernel,
   MemoryFs,
-  openDisk,
   type BlockDevice,
   type KernelHandle,
   type Subprocess,
@@ -14,11 +13,12 @@ import {
 import { CommandError, MachineError } from './errors.js';
 import { RESERVED_TLS_ENV_NAMES } from './internal/credential-leases.js';
 import { openPreparedDataDisk, type DiskLock } from './internal/disk-lock.js';
-import { resolveBundledDistro, verifyFileSha256 } from './internal/distro-assets.js';
+import { verifyFileSha256 } from './internal/distro-assets.js';
+import { stageMemoryRoot } from './internal/memory-roots.js';
 import { createManagedNetBackend, type ManagedNetBackend } from './internal/net-backend.js';
 import { defaultCpus, defaultMemoryMiB, validateEnv, validateSpawnArguments } from './internal/options.js';
 import { PackMountManager } from './internal/pack-mounts.js';
-import { createStdinBridge, DEFAULT_OUTPUT_BYTES, drainStream, prepareLargeArgvJob } from './internal/process-io.js';
+import { captureStream, createStdinBridge, DEFAULT_OUTPUT_BYTES, prepareLargeArgvJob, pumpStream } from './internal/process-io.js';
 import {
   RootMountManager,
   validateGuestVirtualRootSet,
@@ -36,11 +36,10 @@ import type {
   MachineStats,
   SecretRuleConfig,
   SpawnOptions,
+  SpawnResult,
   ToolPackMount,
 } from './types.js';
 
-export { resolveBundledDistro };
-export const NETWORK_PORT_POLICY_VERSION = 1;
 export const DEFAULT_PATH = '/opt/wasmdbox/bin:/opt/packs/bin:/home/user/.local/bin:/usr/local/bin:/usr/bin:/bin';
 
 const PRIVILEGED_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
@@ -50,7 +49,6 @@ const CGROUP_CLEANUP_TIMEOUT_MS = 5_000;
 type CancellationKind = 'TIMEOUT' | 'ABORTED' | 'KILLED';
 
 interface RootBinding {
-  readonly virtualPath: string;
   readonly entry: ManagedRootEntry;
   readonly omittedBefore: number;
 }
@@ -59,7 +57,7 @@ function buildEnterArgs(
   runId: string,
   cwd: string,
   options: CommandOptions,
-  bindings: readonly RootBinding[],
+  bindSpecs: readonly string[],
   effectiveArgv: readonly string[],
   jobFileName?: string,
 ): string[] {
@@ -71,8 +69,8 @@ function buildEnterArgs(
   if (options.memoryMaxBytes !== undefined) args.push('--memory-max', String(options.memoryMaxBytes));
   if (options.pidsMax !== undefined) args.push('--pids-max', String(options.pidsMax));
   if (jobFileName) args.push('--script-file', `/run/wasmdbox/jobs${jobFileName}`);
-  for (const b of bindings) {
-    args.push('--bind', `${b.entry.guestMountPath}:${b.virtualPath}:${b.entry.readOnly ? 'ro' : 'rw'}`);
+  for (const spec of bindSpecs) {
+    args.push('--bind', spec);
   }
   args.push('--', ...effectiveArgv);
   return args;
@@ -183,9 +181,9 @@ export class LinuxMachine {
     );
   }
 
-  static async boot(options: MachineOptions = {}): Promise<LinuxMachine> {
-    if (!options || typeof options !== 'object') {
-      throw new MachineError('INVALID_OPTIONS', 'MachineOptions must be an object');
+  static async boot(options: MachineOptions): Promise<LinuxMachine> {
+    if (!options?.image?.distroPath || typeof options.image.distroPath !== 'string') {
+      throw new MachineError('INVALID_OPTIONS', 'image.distroPath is required');
     }
     validateEnv(options.env);
     const startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
@@ -198,9 +196,8 @@ export class LinuxMachine {
       throw new MachineError('BOOT_FAILED', `Host lacks unkernel runtime support: ${support.problems.join('; ')}`);
     }
 
-    const bundled = options.image?.distroPath ? undefined : resolveBundledDistro();
-    const distroPath = resolve(options.image?.distroPath ?? bundled!.distroPath);
-    const distroSha256 = options.image?.sha256 ?? bundled?.sha256;
+    const distroPath = resolve(options.image.distroPath);
+    const distroSha256 = options.image.sha256;
     if (!fs.existsSync(distroPath)) {
       throw new MachineError('IMAGE_INVALID', `Distro image not found: ${distroPath}`);
     }
@@ -226,17 +223,6 @@ export class LinuxMachine {
         dataDiskPath = prepared.dataDiskPath;
         diskLock = prepared.diskLock;
         disks.push(prepared.disk);
-      }
-
-      for (const roDisk of options.readonlyDisks ?? []) {
-        const roPath = resolve(roDisk.path);
-        if (!fs.existsSync(roPath)) {
-          throw new MachineError('IMAGE_INVALID', `Read-only disk image not found: ${roPath}`);
-        }
-        if (roDisk.sha256) {
-          await verifyFileSha256(roPath, roDisk.sha256, `Read-only disk (${roDisk.guestPath ?? roPath})`);
-        }
-        disks.push(await openDisk(roPath, { readOnly: true }));
       }
 
       const caFs = new MemoryFs();
@@ -266,7 +252,7 @@ export class LinuxMachine {
       try {
         vm = await createKernel({
           distro: distroPath,
-          ...(options.image?.kernelPath ? { kernel: resolve(options.image.kernelPath) } : {}),
+          ...(options.image.kernelPath ? { kernel: resolve(options.image.kernelPath) } : {}),
           ...(disks.length ? { disks } : {}),
           ...(netBackend ? { net: netBackend.backend } : {}),
           mounts: {
@@ -377,35 +363,80 @@ export class LinuxMachine {
   }
 
   async exec(argv: readonly string[], options: ExecOptions = {}): Promise<CommandResult> {
-    const { stdin, ...rest } = options;
+    const { stdin, outputBytes = DEFAULT_OUTPUT_BYTES, check, ...rest } = options;
     if (stdin !== undefined && typeof stdin !== 'string' && !(stdin instanceof Uint8Array)) {
       throw new MachineError('INVALID_OPTIONS', 'stdin must be string or Uint8Array');
     }
-    const child = await this.spawn(argv, {
-      ...rest,
-      stdin: stdin === undefined ? 'closed' : 'pipe',
-      rawBinaryStdout: false,
-    });
-    child.stdout.resume();
-    child.stderr.resume();
-    if (stdin !== undefined && child.stdin) {
-      child.stdin.end(typeof stdin === 'string' ? Buffer.from(stdin, 'utf8') : Buffer.from(stdin));
+    if (outputBytes !== null && (!Number.isSafeInteger(outputBytes) || outputBytes < 0)) {
+      throw new MachineError('INVALID_OPTIONS', 'outputBytes must be a non-negative safe integer or null');
     }
-    return child.wait();
+    const started = await this.#start(argv, { ...rest, stdin: stdin === undefined ? 'closed' : 'pipe' });
+    const captures = Promise.all([
+      captureStream(started.stdout, outputBytes),
+      captureStream(started.stderr, outputBytes),
+    ]);
+    if (stdin !== undefined) started.stdin!.end(stdin);
+    const [{ errorCode, ...status }, [out, err]] = await Promise.all([started.outcome, captures]);
+    const result: CommandResult = {
+      ...status,
+      stdout: out.text,
+      stderr: err.text,
+      stdoutTruncated: out.truncated,
+      stderrTruncated: err.truncated,
+    };
+    if (errorCode) throw new CommandError(errorCode, result);
+    if (check && result.exitCode !== 0) throw new CommandError('NON_ZERO_EXIT', result);
+    return result;
   }
 
   async spawn(argv: readonly string[], options: SpawnOptions = {}): Promise<MachineProcess> {
+    const started = await this.#start(argv, options);
+    const finishedPromise = started.outcome.then(({ errorCode, ...status }) => {
+      if (errorCode) throw new CommandError(errorCode);
+      return status;
+    });
+    return Object.freeze({
+      runId: started.runId,
+      stdout: started.stdout,
+      stderr: started.stderr,
+      stdin: started.stdin,
+      wait: () => finishedPromise,
+      kill: async () => {
+        started.triggerKill();
+        try {
+          await finishedPromise;
+        } catch (err) {
+          if (err instanceof CommandError && err.code !== 'TERMINATION_FAILED') return;
+          throw err;
+        }
+      },
+    });
+  }
+
+  async #start(argv: readonly string[], options: SpawnOptions = {}): Promise<{
+    runId: string;
+    stdout: Readable;
+    stderr: Readable;
+    stdin: Writable | null;
+    triggerKill: () => void;
+    outcome: Promise<SpawnResult & { errorCode?: CommandError['code'] }>;
+  }> {
     this.#assertReady();
-    const { outputBytes, rawBinaryStdout } = validateSpawnArguments(argv, options);
+    validateSpawnArguments(argv, options);
     if (options.signal?.aborted) {
       throw new CommandError('ABORTED');
     }
 
+    if (
+      options.roots !== undefined &&
+      (typeof options.roots !== 'object' || options.roots === null || Array.isArray(options.roots))
+    ) {
+      throw new MachineError('INVALID_OPTIONS', 'roots must be an object');
+    }
     const requestedRoots = options.roots ?? {};
     validateGuestVirtualRootSet(Object.keys(requestedRoots));
 
-    const defaultCwd = Object.hasOwn(requestedRoots, '/workspace') ? '/workspace' : '/home/user';
-    const cwd = options.cwd ?? defaultCwd;
+    const cwd = options.cwd ?? '/home/user';
     if (!cwd.startsWith('/') || cwd.includes('\0')) {
       throw new MachineError('INVALID_OPTIONS', `Invalid cwd: ${cwd}`);
     }
@@ -438,8 +469,10 @@ export class LinuxMachine {
     this.#activeRuns.set(runId, { cancel: triggerCancel, done: pendingDone });
 
     const rootBindings: RootBinding[] = [];
+    const bindSpecs: string[] = [];
     let execLease: CredentialLease | undefined;
     let jobFileName: string | undefined;
+    let memRunDir: string | undefined;
     let released = false;
 
     const releaseRunResources = () => {
@@ -450,6 +483,9 @@ export class LinuxMachine {
       execLease?.revoke();
       if (jobFileName) {
         try { this.#jobsFs.rm(jobFileName, { force: true }); } catch { /* ignore */ }
+      }
+      if (memRunDir) {
+        try { this.#jobsFs.rm(memRunDir, { recursive: true, force: true }); } catch { /* ignore */ }
       }
       for (const b of rootBindings) this.#roots.release(b.entry);
       this.#activeRuns.delete(runId);
@@ -463,13 +499,21 @@ export class LinuxMachine {
 
     let sub: Subprocess;
     try {
+      let memIdx = 0;
       for (const [virtualPath, config] of Object.entries(requestedRoots)) {
-        const entry = await this.#roots.acquire(config);
-        rootBindings.push({
-          virtualPath,
-          entry,
-          omittedBefore: entry.fs.entriesOmitted,
-        });
+        if (!config || typeof config !== 'object' || Array.isArray(config)) {
+          throw new MachineError('INVALID_OPTIONS', `Root ${virtualPath} must be an object`);
+        }
+        if (config.type === 'host') {
+          const entry = await this.#roots.acquire(config);
+          rootBindings.push({ entry, omittedBefore: entry.fs.entriesOmitted });
+          bindSpecs.push(`${entry.guestMountPath}:${virtualPath}:${entry.readOnly ? 'ro' : 'rw'}`);
+        } else if (config.type === 'memory') {
+          memRunDir ??= `/mem-${runId}`;
+          bindSpecs.push(stageMemoryRoot(this.#jobsFs, `${memRunDir}/${memIdx++}`, virtualPath, config.files));
+        } else {
+          throw new MachineError('INVALID_OPTIONS', `Root ${virtualPath} must have type "host" or "memory"`);
+        }
       }
       throwIfCancelledOrClosed();
 
@@ -483,7 +527,7 @@ export class LinuxMachine {
       const prepared = prepareLargeArgvJob(this.#jobsFs, runId, argv);
       jobFileName = prepared.jobFileName;
 
-      const enterArgs = buildEnterArgs(runId, cwd, options, rootBindings, prepared.effectiveArgv, jobFileName);
+      const enterArgs = buildEnterArgs(runId, cwd, options, bindSpecs, prepared.effectiveArgv, jobFileName);
       const guestEnv = buildGuestEnv(this.#baseEnv, this.#net, options, execLease);
 
       throwIfCancelledOrClosed();
@@ -510,12 +554,14 @@ export class LinuxMachine {
     const stderrStream = new Readable({ read() {} });
     const { stdin: stdinNode, closeStdin } = createStdinBridge(sub.stdin, options.stdin);
 
-    const stdoutCap = rawBinaryStdout ? null : outputBytes;
-    const stderrCap = rawBinaryStdout ? outputBytes ?? DEFAULT_OUTPUT_BYTES : outputBytes;
-    const stdoutPromise = drainStream(sub.stdout, stdoutStream, stdoutCap, rawBinaryStdout);
-    const stderrPromise = drainStream(sub.stderr, stderrStream, stderrCap, false);
+    let stdoutBytes = 0;
+    let stderrHead = '';
+    const stdoutPromise = pumpStream(sub.stdout, stdoutStream, chunk => { stdoutBytes += chunk.length; });
+    const stderrPromise = pumpStream(sub.stderr, stderrStream, chunk => {
+      if (stderrHead.length < 256) stderrHead += chunk.toString('latin1', 0, 256 - stderrHead.length);
+    });
 
-    const finishedPromise = (async (): Promise<CommandResult> => {
+    const outcome = (async (): Promise<SpawnResult & { errorCode?: CommandError['code'] }> => {
       try {
         // Wait for root guest process exit FIRST, then invoke cgroup.kill BEFORE awaiting stdout/stderr EOF
         // so orphaned descendants inheriting stdout/stderr do not hang wait().
@@ -523,34 +569,26 @@ export class LinuxMachine {
         const endedExitCode = endState.type === 'exit' ? endState.code : -1;
 
         const cleanupCode = await this.#runCleanup(runId, CGROUP_CLEANUP_TIMEOUT_MS);
-        const [outCap, errCap] = await Promise.all([stdoutPromise, stderrPromise]);
+        await Promise.all([stdoutPromise, stderrPromise]);
 
         let hostEntriesOmitted = 0;
         for (const b of rootBindings) {
           hostEntriesOmitted += Math.max(0, b.entry.fs.entriesOmitted - b.omittedBefore);
         }
 
-        const result: CommandResult = {
+        const status: SpawnResult = {
           exitCode: endedExitCode,
-          stdout: outCap.text,
-          stderr: errCap.text,
-          stdoutTruncated: outCap.truncated,
-          stderrTruncated: errCap.truncated,
           ...(hostEntriesOmitted > 0 ? { hostEntriesOmitted } : {}),
         };
-
-        if (cleanupCode !== 0) throw new CommandError('TERMINATION_FAILED', result);
-        if (cancelKind) throw new CommandError(cancelKind, result);
-        if (endedExitCode === 127 && outCap.text === '' && errCap.text.includes('wasmdbox-enter: exec(')) {
-          throw new CommandError('COMMAND_NOT_FOUND', result);
+        if (cleanupCode !== 0) return { ...status, errorCode: 'TERMINATION_FAILED' };
+        if (cancelKind) return { ...status, errorCode: cancelKind };
+        if (endedExitCode === 127 && stdoutBytes === 0 && stderrHead.includes('wasmdbox-enter: exec(')) {
+          return { ...status, errorCode: 'COMMAND_NOT_FOUND' };
         }
-        if (options.check && endedExitCode !== 0) throw new CommandError('NON_ZERO_EXIT', result);
-        return result;
+        return status;
       } catch (err) {
-        if (!(err instanceof CommandError)) {
-          const cleanupCode = await this.#runCleanup(runId, CGROUP_CLEANUP_TIMEOUT_MS);
-          if (cleanupCode !== 0) throw new CommandError('TERMINATION_FAILED');
-        }
+        const cleanupCode = await this.#runCleanup(runId, CGROUP_CLEANUP_TIMEOUT_MS);
+        if (cleanupCode !== 0) return { exitCode: -1, errorCode: 'TERMINATION_FAILED' };
         throw err;
       } finally {
         await closeStdin();
@@ -559,22 +597,14 @@ export class LinuxMachine {
       }
     })();
 
-    return Object.freeze({
+    return {
       runId,
       stdout: stdoutStream,
       stderr: stderrStream,
       stdin: stdinNode,
-      wait: () => finishedPromise,
-      kill: async () => {
-        triggerCancel('KILLED');
-        try {
-          await finishedPromise;
-        } catch (err) {
-          if (err instanceof CommandError && err.code !== 'TERMINATION_FAILED') return;
-          throw err;
-        }
-      },
-    });
+      triggerKill: () => triggerCancel('KILLED'),
+      outcome,
+    };
   }
 
   /** Connect to a guest TCP port on 127.0.0.1 over vsock. */

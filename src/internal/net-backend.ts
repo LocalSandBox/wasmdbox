@@ -37,7 +37,6 @@ export interface ManagedNetBackend {
   readonly caFiles: Readonly<Record<string, string>>;
   readonly caCertPem: string;
   readonly caBundlePem: string;
-  readonly staticEnv: Readonly<Record<string, string>>;
   readonly guestEnv: Readonly<Record<string, string>>;
   readonly stats: NetBackendStats;
   grantCredentials(
@@ -64,7 +63,7 @@ export async function createManagedNetBackend(
   const checkPort = createPortChecker(options.ports);
   const overrides = parseDnsOverrides(options.dns);
   const ca = await createMitmCa(options.caCerts);
-  const leases = createCredentialLeaseStore(options.secrets);
+  const leases = createCredentialLeaseStore();
 
   const openSockets = new Set<net.Socket>();
   const activeBridges = new Set<() => void>();
@@ -397,8 +396,7 @@ export async function createManagedNetBackend(
     }),
     caCertPem: ca.caCertPem,
     caBundlePem: ca.caBundlePem,
-    staticEnv: leases.staticEnv,
-    guestEnv: Object.freeze({ ...leases.staticEnv, ...GUEST_TLS_CA_ENV }),
+    guestEnv: Object.freeze({ ...GUEST_TLS_CA_ENV }),
     stats,
     grantCredentials: leases.grantCredentials,
     close,

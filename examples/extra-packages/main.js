@@ -9,7 +9,7 @@ const machine = await LinuxMachine.boot({
 });
 try {
   const output = await machine.exec(['python3', '/case/guest.py'], {
-    roots: { '/case': { hostPath: caseDir, readOnly: true } },
+    roots: { '/case': { type: 'host', hostPath: caseDir } },
     timeoutMs: 30_000,
     check: true,
   });

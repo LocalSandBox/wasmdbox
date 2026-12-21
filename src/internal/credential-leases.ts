@@ -31,7 +31,6 @@ export interface ActiveSecretEntry extends SecretReplacement {
 }
 
 export interface CredentialLeaseStore {
-  readonly staticEnv: Readonly<Record<string, string>>;
   grantCredentials(
     secrets: Readonly<Record<string, SecretRuleConfig>>,
     options?: { ttlMs?: number },
@@ -54,9 +53,7 @@ interface LeaseRecord {
  * Tracks active dynamic `CredentialLease` entries, 128-byte `sandbox-...` placeholder tokens,
  * optional TTL timers, and live stream abort callbacks invoked immediately upon revocation.
  */
-export function createCredentialLeaseStore(
-  initialSecrets?: Readonly<Record<string, SecretRuleConfig>>,
-): CredentialLeaseStore {
+export function createCredentialLeaseStore(): CredentialLeaseStore {
   const activeLeases = new Map<string, LeaseRecord>();
   let closed = false;
 
@@ -174,11 +171,7 @@ export function createCredentialLeaseStore(
     activeLeases.clear();
   }
 
-  const staticLease =
-    initialSecrets && Object.keys(initialSecrets).length > 0 ? grantCredentials(initialSecrets) : undefined;
-
   return {
-    staticEnv: staticLease ? staticLease.env : Object.freeze({}),
     grantCredentials,
     activeReplacementsFor,
     registerStreamAbort,

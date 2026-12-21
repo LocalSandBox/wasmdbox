@@ -54,7 +54,7 @@ try {
     '  const vm = await LinuxMachine.boot({ image: { distroPath }, dataDisk: { path: dataDiskPath }, packs });',
     '  const res = await vm.exec(["echo", "ok"]);',
     '  await vm.close();',
-    '  if (res.exitCode !== 0) throw new CommandError("NON_ZERO_EXIT", "failed");',
+    '  if (res.exitCode !== 0) throw new CommandError("NON_ZERO_EXIT", res);',
     '  return res.exitCode;',
     '}',
     'export { MachineError };',

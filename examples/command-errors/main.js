@@ -7,7 +7,7 @@ const caseDir = fileURLToPath(new URL('./', import.meta.url));
 const machine = await LinuxMachine.boot({ ...exampleImageOptions(), network: false });
 try {
   const result = await machine.exec(['node', '/case/guest.cjs'], {
-    roots: { '/case': { hostPath: caseDir, readOnly: true } },
+    roots: { '/case': { type: 'host', hostPath: caseDir } },
     timeoutMs: 30_000,
   });
   assert.equal(result.exitCode, 7);
@@ -15,7 +15,7 @@ try {
 
   await assert.rejects(
     machine.exec(['node', '/case/guest.cjs'], {
-      roots: { '/case': { hostPath: caseDir, readOnly: true } },
+      roots: { '/case': { type: 'host', hostPath: caseDir } },
       check: true,
       timeoutMs: 30_000,
     }),

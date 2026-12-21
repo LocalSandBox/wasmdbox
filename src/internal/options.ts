@@ -3,7 +3,6 @@ import * as os from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import { MachineError } from '../errors.js';
 import type { SpawnOptions } from '../types.js';
-import { DEFAULT_OUTPUT_BYTES } from './process-io.js';
 
 export function canonicalizeHostPath(hostPath: string): string {
   if (typeof hostPath !== 'string' || !hostPath) {
@@ -42,7 +41,7 @@ export function validateEnv(env: Readonly<Record<string, string>> | undefined): 
 export function validateSpawnArguments(
   argv: readonly string[],
   options: SpawnOptions,
-): { outputBytes: number | null; rawBinaryStdout: boolean } {
+): void {
   if (!Array.isArray(argv) || argv.length === 0 || argv.some(a => typeof a !== 'string' || a.includes('\0')) || !argv[0]) {
     throw new MachineError('INVALID_OPTIONS', 'argv must be a nonempty array of strings without NUL bytes');
   }
@@ -56,10 +55,4 @@ export function validateSpawnArguments(
   if (options.timeoutMs !== undefined && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs <= 0)) {
     throw new MachineError('INVALID_OPTIONS', 'timeoutMs must be a positive safe integer');
   }
-  const rawBinaryStdout = options.rawBinaryStdout === true;
-  const outputBytes = options.outputBytes === null ? null : options.outputBytes ?? DEFAULT_OUTPUT_BYTES;
-  if (outputBytes !== null && (!Number.isSafeInteger(outputBytes) || outputBytes < 0)) {
-    throw new MachineError('INVALID_OPTIONS', 'outputBytes must be a non-negative safe integer or null');
-  }
-  return { outputBytes, rawBinaryStdout };
 }

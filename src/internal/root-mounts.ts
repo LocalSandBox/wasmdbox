@@ -60,14 +60,8 @@ export function validateGuestVirtualRootSet(paths: readonly string[]): void {
       `Too many virtual root mounts (${paths.length} > ${MAX_VIRTUAL_ROOT_BINDS})`,
     );
   }
-  const seen = new Set<string>();
   const normalized = paths.map(p => validateGuestVirtualRoot(p));
-  for (const p of normalized) {
-    if (seen.has(p)) {
-      throw new MachineError('INVALID_OPTIONS', `Overlapping virtual root mounts are not supported: ${p} and ${p}`);
-    }
-    seen.add(p);
-  }
+  const seen = new Set(normalized);
   for (const p of normalized) {
     const parts = p.split('/').filter(Boolean);
     let prefix = '';
@@ -122,10 +116,7 @@ export class RootMountManager {
     return next;
   }
 
-  async acquire(config: HostRootMount): Promise<ManagedRootEntry> {
-    if (!config || typeof config !== 'object') {
-      throw new MachineError('INVALID_OPTIONS', 'HostRootMount must be an object');
-    }
+  async acquire(config: Omit<HostRootMount, 'type'>): Promise<ManagedRootEntry> {
     const canonical = canonicalizeHostPath(config.hostPath);
     let rootIdentity: string;
     try {
@@ -151,7 +142,7 @@ export class RootMountManager {
       }
     }
 
-    const readOnly = Boolean(config.readOnly);
+    const readOnly = config.writable !== true;
     const sortedDeny = [...(config.denyWritePaths ?? [])].sort();
     const generation = this.#rootGenerations.get(canonical) ?? 1;
     const key = JSON.stringify([canonical, rootIdentity, readOnly, sortedDeny, generation]);
